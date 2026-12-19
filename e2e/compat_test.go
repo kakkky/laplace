@@ -23,3 +23,13 @@ func TestE2ESkipsUnsupportedPackage(t *testing.T) {
 		t.Fatalf("exit code %d, want a skip with a reason\n%s", code, out)
 	}
 }
+
+// Comparisons with 0 run as written, although wazero miscompiles some of the
+// forms the Go compiler emits for them.
+func TestE2ECompareWithZero(t *testing.T) {
+	t.Parallel()
+	out, code := laplace(t, "zerocmp", "-count", "5")
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0\n%s", code, out)
+	}
+}

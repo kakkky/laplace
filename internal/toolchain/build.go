@@ -44,16 +44,15 @@ type Package struct {
 }
 
 // BuildTestBinary builds the tests of the package for wasip1, with the
-// standard library changed for the simulation, and returns the path of the
-// wasm module. It returns "" if the package has no test files.
+// patched compiler and the standard library changed for the simulation, and
+// returns the path of the wasm module. It returns "" if the package has no
+// test files.
 func (t *Toolchain) BuildTestBinary(req TestBuild) (string, error) {
-	gcflags := compileFlags(req.Preempt, req.Race)
-	if len(gcflags) > 0 {
-		var err error
-		if t, err = t.withPatchedCompiler(); err != nil {
-			return "", err
-		}
+	t, err := t.withPatchedCompiler()
+	if err != nil {
+		return "", err
 	}
+	gcflags := compileFlags(req.Preempt, req.Race)
 	overlay, err := t.writeOverlay(stdChanges(req.Race, req.Disk))
 	if err != nil {
 		return "", err

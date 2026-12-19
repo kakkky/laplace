@@ -52,17 +52,17 @@ func stdChanges(race, disk bool) changes {
 	return collect(func(name string) bool { return !strings.HasPrefix(name, "cmd/") }, tags)
 }
 
-// compilerChanges returns the changes to cmd/compile that the flags of
-// compileFlags need.
+// compilerChanges returns the changes to cmd/compile: the ones the flags of
+// compileFlags need, and a workaround for wazero miscompiling comparisons
+// with 0 that every build needs.
 func compilerChanges() changes {
 	return collect(func(name string) bool { return strings.HasPrefix(name, "cmd/") }, nil)
 }
 
 // compileFlags returns the flags for compiling the user's packages with the
-// compiler changed by compilerChanges, or nil if the original compiler will
-// do. Call preemption hooks function prologues; access preemption and the
-// race detector use the compiler's race instrumentation as interleaving
-// points.
+// compiler changed by compilerChanges, or nil if they need none. Call
+// preemption hooks function prologues; access preemption and the race
+// detector use the compiler's race instrumentation as interleaving points.
 func compileFlags(preempt Preempt, race bool) []string {
 	var f []string
 	if preempt >= PreemptCall {

@@ -98,7 +98,7 @@ func TestCompilerChangesAreSeparate(t *testing.T) {
 		}
 	}
 	c := compilerChanges()
-	if len(c.files) != 0 || c.diffs["cmd/compile/internal/base/flag.go"] == nil || c.diffs["cmd/internal/obj/wasm/wasmobj.go"] == nil {
+	if c.files["cmd/compile/internal/wasm/laplace.go"] == nil || c.diffs["cmd/compile/internal/base/flag.go"] == nil || c.diffs["cmd/internal/obj/wasm/wasmobj.go"] == nil || c.diffs["cmd/compile/internal/wasm/ssa.go"] == nil {
 		t.Errorf("compiler changes: files %v, diffs %v", keys(c.files), keys(c.diffs))
 	}
 }

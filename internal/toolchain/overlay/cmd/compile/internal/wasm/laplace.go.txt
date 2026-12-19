@@ -1,0 +1,79 @@
+package wasm
+
+import (
+	"cmd/compile/internal/ssa"
+	"cmd/compile/internal/ssagen"
+	"cmd/internal/obj/wasm"
+)
+
+// laplaceCompareZero emits an ordered comparison of an integer with the
+// constant 0 as an equivalent one that wazero compiles correctly, and reports
+// whether v was such a comparison. wazero (up to v1.12.0, arm64 and amd64)
+// lowers a comparison of 0 with an i64.and to a flag-setting AND without
+// swapping the operands when 0 is on the left, and on arm64 the AND clears
+// the carry flag that unsigned conditions read. Go code such as
+// "flags&mask > 0" then takes the wrong branch. Only equality and signed
+// comparisons with 0 on the right are lowered correctly, so the others are
+// rewritten into those.
+func laplaceCompareZero(s *ssagen.State, v *ssa.Value) bool {
+	isZero := func(a *ssa.Value) bool { return a.Op == ssa.OpWasmI64Const && a.AuxInt == 0 }
+	op := v.Op
+	var x, zero *ssa.Value
+	switch {
+	case isZero(v.Args[1]):
+		x, zero = v.Args[0], v.Args[1]
+	case isZero(v.Args[0]):
+		x, zero = v.Args[1], v.Args[0]
+		// 0 op x is x op' 0 with op' the mirrored comparison.
+		switch op {
+		case ssa.OpWasmI64LtS:
+			op = ssa.OpWasmI64GtS
+		case ssa.OpWasmI64GtS:
+			op = ssa.OpWasmI64LtS
+		case ssa.OpWasmI64LeS:
+			op = ssa.OpWasmI64GeS
+		case ssa.OpWasmI64GeS:
+			op = ssa.OpWasmI64LeS
+		case ssa.OpWasmI64LtU:
+			op = ssa.OpWasmI64GtU
+		case ssa.OpWasmI64GtU:
+			op = ssa.OpWasmI64LtU
+		case ssa.OpWasmI64LeU:
+			op = ssa.OpWasmI64GeU
+		case ssa.OpWasmI64GeU:
+			op = ssa.OpWasmI64LeU
+		}
+	default:
+		return false
+	}
+	switch op {
+	case ssa.OpWasmI64LtS, ssa.OpWasmI64GtS, ssa.OpWasmI64LeS, ssa.OpWasmI64GeS,
+		ssa.OpWasmI64LtU, ssa.OpWasmI64GtU, ssa.OpWasmI64LeU, ssa.OpWasmI64GeU:
+	default:
+		return false
+	}
+	// Both arguments may be generated where they are used, so each is
+	// consumed exactly once.
+	getValue64(s, x)
+	getValue64(s, zero)
+	switch op {
+	case ssa.OpWasmI64LtS, ssa.OpWasmI64GtS, ssa.OpWasmI64LeS, ssa.OpWasmI64GeS:
+		s.Prog(op.Asm())
+	case ssa.OpWasmI64GtU: // x != 0
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.AI64Eqz)
+		s.Prog(wasm.AI32Eqz)
+	case ssa.OpWasmI64LeU: // x == 0
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.AI64Eqz)
+	case ssa.OpWasmI64LtU: // false
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.ADrop)
+		i32Const(s, 0)
+	case ssa.OpWasmI64GeU: // true
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.ADrop)
+		i32Const(s, 1)
+	}
+	return true
+}
