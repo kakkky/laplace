@@ -16,6 +16,8 @@ import (
 type Simulator struct {
 	runtime        wazero.Runtime
 	compiledModule wazero.CompiledModule
+	// cache holds compiled modules when New is given a cacheDir; nil otherwise.
+	cache wazero.CompilationCache
 }
 
 // Result is the outcome of one run of the test binary.
@@ -34,19 +36,31 @@ const (
 	StatusAborted               // any other: the tests did not run to the end, as on a panic
 )
 
-// New compiles the test binary wasm.
-func New(ctx context.Context, wasm []byte) (*Simulator, error) {
-	runtime := wazero.NewRuntime(ctx)
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, runtime); err != nil {
-		runtime.Close(ctx)
+// New compiles the test binary wasm. If cacheDir is not empty, the compiled
+// module is stored there and reused the next time the same wasm is compiled.
+func New(ctx context.Context, wasm []byte, cacheDir string) (*Simulator, error) {
+	s := &Simulator{}
+	runtimeConfig := wazero.NewRuntimeConfig()
+	if cacheDir != "" {
+		cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
+		if err != nil {
+			return nil, err
+		}
+		s.cache = cache
+		runtimeConfig = runtimeConfig.WithCompilationCache(cache)
+	}
+	s.runtime = wazero.NewRuntimeWithConfig(ctx, runtimeConfig)
+	if _, err := wasi_snapshot_preview1.Instantiate(ctx, s.runtime); err != nil {
+		s.Close(ctx)
 		return nil, err
 	}
-	compiledModule, err := runtime.CompileModule(ctx, wasm)
+	compiledModule, err := s.runtime.CompileModule(ctx, wasm)
 	if err != nil {
-		runtime.Close(ctx)
+		s.Close(ctx)
 		return nil, err
 	}
-	return &Simulator{runtime: runtime, compiledModule: compiledModule}, nil
+	s.compiledModule = compiledModule
+	return s, nil
 }
 
 // Run runs the test binary once with args (without the program name). It
@@ -87,5 +101,9 @@ func (s *Simulator) Run(ctx context.Context, args []string) (Result, error) {
 
 // Close releases the wazero resources of the Simulator.
 func (s *Simulator) Close(ctx context.Context) error {
-	return s.runtime.Close(ctx)
+	err := s.runtime.Close(ctx)
+	if s.cache != nil {
+		err = errors.Join(err, s.cache.Close(ctx))
+	}
+	return err
 }

@@ -2,6 +2,7 @@ package simulator
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,7 +48,7 @@ func TestRun(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			sim, err := New(ctx, buildTestWasm(t, tt.testDecl))
+			sim, err := New(ctx, buildTestWasm(t, tt.testDecl), "")
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
 
@@ -56,6 +57,51 @@ func TestRun(t *testing.T) {
 			assert.Equal(t, tt.wantStatus, res.Status)
 			for _, want := range tt.wantOutput {
 				assert.Contains(t, string(res.Output), want)
+			}
+		})
+	}
+}
+
+// TestRun_WithCache runs twice with the same cache directory: the first run
+// writes the cache, and the second reads it and must behave the same.
+func TestRun_WithCache(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		testDecl   string
+		wantStatus Status
+		wantOutput []string
+	}{
+		{
+			name:       "pass",
+			testDecl:   "func TestA(t *testing.T) {}",
+			wantStatus: StatusPassed,
+			wantOutput: []string{"PASS"},
+		},
+		{
+			name:       "fail",
+			testDecl:   `func TestA(t *testing.T) { t.Fatal("boom") }`,
+			wantStatus: StatusFailed,
+			wantOutput: []string{"--- FAIL: TestA", "boom"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			wasm := buildTestWasm(t, tt.testDecl)
+			cacheDir := t.TempDir()
+			for range 2 {
+				sim, err := New(ctx, wasm, cacheDir)
+				require.NoError(t, err)
+				res, err := sim.Run(ctx, nil)
+				require.NoError(t, err)
+				require.NoError(t, sim.Close(ctx))
+
+				assert.Equal(t, tt.wantStatus, res.Status)
+				for _, want := range tt.wantOutput {
+					assert.Contains(t, string(res.Output), want)
+				}
+				entries, err := os.ReadDir(cacheDir)
+				require.NoError(t, err)
+				assert.NotEmpty(t, entries)
 			}
 		})
 	}
