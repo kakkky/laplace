@@ -11,9 +11,9 @@ import (
 )
 
 func TestListPackages(t *testing.T) {
-	workDir := testhelper.SetupTempModule(t, "m", map[string]string{
-		"a/a.go": "package a\n",
-		"b/b.go": "package b\n",
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"a/a.go": {"package a"},
+		"b/b.go": {"package b"},
 	})
 	tc, err := New(workDir)
 	require.NoError(t, err)

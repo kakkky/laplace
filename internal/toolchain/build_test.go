@@ -13,29 +13,42 @@ import (
 func TestBuildPackageTest(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
-		files    map[string]string
+		files    map[string][]string
 		wantErr  string
 		wantWasm bool
 	}{
 		{
 			name: "with tests",
-			files: map[string]string{
-				"a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n",
+			files: map[string][]string{
+				"a_test.go": {
+					`package m`,
+					`import "testing"`,
+					`func TestA(t *testing.T) {}`,
+				},
 			},
 			wantWasm: true,
 		},
 		{
 			name: "cgo",
-			files: map[string]string{
-				"cgo.go":      "package m\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Abs(x int) int { return int(C.abs(C.int(x))) }\n",
-				"cgo_test.go": "package m\n\nimport \"testing\"\n\nfunc TestAbs(t *testing.T) { Abs(-1) }\n",
+			files: map[string][]string{
+				"cgo.go": {
+					`package m`,
+					`// #include <stdlib.h>`,
+					`import "C"`,
+					`func Abs(x int) int { return int(C.abs(C.int(x))) }`,
+				},
+				"cgo_test.go": {
+					`package m`,
+					`import "testing"`,
+					`func TestAbs(t *testing.T) { Abs(-1) }`,
+				},
 			},
 			wantErr: "undefined: Abs",
 		},
 		{
 			name: "no tests",
-			files: map[string]string{
-				"a.go": "package m\n",
+			files: map[string][]string{
+				"a.go": {`package m`},
 			},
 		},
 	} {

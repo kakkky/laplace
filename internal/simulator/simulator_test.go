@@ -111,8 +111,12 @@ func TestRun_WithCache(t *testing.T) {
 // function declaration testDecl.
 func buildTestWasm(t *testing.T, testDecl string) []byte {
 	t.Helper()
-	workDir := testhelper.SetupTempModule(t, "m", map[string]string{
-		"m_test.go": "package m\n\nimport \"testing\"\n\n" + testDecl + "\n",
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import "testing"`,
+			testDecl,
+		},
 	})
 	tc, err := toolchain.New(workDir)
 	require.NoError(t, err)
