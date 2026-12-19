@@ -612,7 +612,13 @@ func raceKindLower(write bool) string {
 // racePrintStack prints the current goroutine's stack from the frame of pc.
 func racePrintStack(pc uintptr) {
 	var buf [32]uintptr
-	n := callers(1, buf[:])
+	var n int
+	if gp := getg(); gp != gp.m.curg {
+		// The hooks of instrumented code run on the system stack.
+		n = gcallers(gp.m.curg, 0, buf[:])
+	} else {
+		n = callers(1, buf[:])
+	}
 	start := 0
 	for i := range n {
 		if buf[i] == pc {

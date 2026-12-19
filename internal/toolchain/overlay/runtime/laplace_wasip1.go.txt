@@ -125,27 +125,52 @@ func laplaceMaybePreempt() {
 // laplaceAccess is the interleaving point inserted before memory accesses of
 // user packages in access mode (via the compiler's race instrumentation). pc
 // is the instrumented access in user code.
+//
+// The compiler expects these calls to never grow the stack nor park the
+// goroutine, as the race runtime's hooks are nosplit assembly that runs on
+// g0, so the pointer maps of user frames are not precise there. The work
+// therefore runs on the system stack, and a yield parks the goroutine the
+// way asynchronous preemption does, without copying its stack.
+//
+//go:nosplit
 func laplaceAccess(addr, size, pc uintptr, write bool) {
-	laplaceInit()
 	gp := getg()
-	laplaceRaceAccess(gp, addr, size, pc, write)
-	if addr >= gp.stack.lo && addr < gp.stack.hi {
-		return // goroutine-local stack memory cannot be shared
-	}
-	if gp.m.curg != gp || !canPreemptM(gp.m) || !laplaceOthersRunnable() {
-		return
-	}
-	if laplace_yield(gp.goid) != 0 {
-		Gosched()
+	yield := false
+	systemstack(func() {
+		laplaceInit()
+		laplaceRaceAccess(gp, addr, size, pc, write)
+		if addr >= gp.stack.lo && addr < gp.stack.hi {
+			return // goroutine-local stack memory cannot be shared
+		}
+		if gp.m.curg != gp || !canPreemptM(gp.m) || !laplaceOthersRunnable() {
+			return
+		}
+		yield = laplace_yield(gp.goid) != 0
+	})
+	if yield {
+		gp.asyncSafePoint = true
+		mcall(gosched_m)
+		gp.asyncSafePoint = false
 	}
 }
 
-func raceread(addr uintptr)             { laplaceAccess(addr, 1, sys.GetCallerPC(), false) }
-func racewrite(addr uintptr)            { laplaceAccess(addr, 1, sys.GetCallerPC(), true) }
-func racereadrange(addr, size uintptr)  { laplaceAccess(addr, size, sys.GetCallerPC(), false) }
+//go:nosplit
+func raceread(addr uintptr) { laplaceAccess(addr, 1, sys.GetCallerPC(), false) }
+
+//go:nosplit
+func racewrite(addr uintptr) { laplaceAccess(addr, 1, sys.GetCallerPC(), true) }
+
+//go:nosplit
+func racereadrange(addr, size uintptr) { laplaceAccess(addr, size, sys.GetCallerPC(), false) }
+
+//go:nosplit
 func racewriterange(addr, size uintptr) { laplaceAccess(addr, size, sys.GetCallerPC(), true) }
-func racefuncenter(callpc uintptr)      { laplaceRaceFuncEnter(callpc) }
-func racefuncexit()                     { laplaceRaceFuncExit() }
+
+//go:nosplit
+func racefuncenter(callpc uintptr) { systemstack(func() { laplaceRaceFuncEnter(callpc) }) }
+
+//go:nosplit
+func racefuncexit() { systemstack(laplaceRaceFuncExit) }
 
 // laplaceMayMoreStack runs at the prologue of every function of user packages
 // in call mode (-d=maymorestack). It cannot call the host because it must not
