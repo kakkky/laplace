@@ -72,8 +72,9 @@ them turns a found bug into a regression test.
 | `-race` | | off | data race detector inside the simulation |
 | `-tags` | list | | build tags |
 
-`-run`, `-skip`, `-timeout`, `-short`, `-list`, `-shuffle` and `-fullpath` are
-passed to the test binary as with `go test`.
+`-run`, `-skip`, `-timeout`, `-short`, `-shuffle` and `-fullpath` are passed to
+the test binary as with `go test`, and `-list` prints the matching tests
+without running them.
 
 A run that has not finished after two minutes of real time is reported as hung,
 with the stacks of its goroutines at that point, like the dump of a `go test`

@@ -105,6 +105,13 @@ func (r *reporter) buildError(path string, err error, d time.Duration) bool {
 	return false
 }
 
+// listed prints the names a test binary listed for -list, like go test.
+func (r *reporter) listed(path string, names []byte, d time.Duration) {
+	r.printf(path, "", "%s", names)
+	r.printf(path, "", "ok  \t%s\t%s\n", path, seconds(d))
+	r.end("pass", path, d, nil)
+}
+
 func (r *reporter) pkgFail(path, msg string, d time.Duration) {
 	if msg != "" {
 		r.printf(path, "", "%s\n", msg)

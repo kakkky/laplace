@@ -215,3 +215,37 @@ func TestE2EReproduceCommandInPackageWithManyTests(t *testing.T) {
 		}
 	}
 }
+
+// A failing seed is saved and replayed first on the next run, and counted
+// there; -seed replays only the seed it names.
+func TestE2ESavedSeeds(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("end-to-end test")
+	}
+	dir := copyFixtures(t)
+	out, code := laplaceIn(t, dir, nil, "counter", "-count", "300")
+	if code != 1 {
+		t.Fatalf("exit code %d, want 1\n%s", code, out)
+	}
+	seed := firstFailingSeed(t, out)
+
+	out, code = laplaceIn(t, dir, nil, "counter", "-count", "1")
+	if code != 1 || !regexp.MustCompile(`\d+ runs?, [1-9]\d* failed`).MatchString(out) {
+		t.Fatalf("exit code %d, want the saved seed counted as a failed run\n%s", code, out)
+	}
+
+	out, code = laplaceIn(t, dir, nil, "counter", "-seed", strconv.FormatUint(seed, 10))
+	if n := strings.Count(out, "(seed="); code != 1 || n != 1 {
+		t.Fatalf("exit code %d and %d failures, want the named seed replayed once\n%s", code, n, out)
+	}
+}
+
+// -list prints the tests without running them, as with go test.
+func TestE2EListDoesNotRun(t *testing.T) {
+	t.Parallel()
+	out, code := laplace(t, "counter", "-list", ".")
+	if code != 0 || !strings.Contains(out, "TestLostUpdate\n") || !strings.Contains(out, "ok  \te2e/counter") || strings.Contains(out, "run") {
+		t.Fatalf("exit code %d, want the tests listed and none run\n%s", code, out)
+	}
+}

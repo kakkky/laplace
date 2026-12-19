@@ -55,7 +55,13 @@ func laplaceEnv(t *testing.T, env []string, fixture string, args ...string) (str
 	if testing.Short() {
 		t.Skip("end-to-end test")
 	}
-	dir := copyFixtures(t)
+	return laplaceIn(t, copyFixtures(t), env, fixture, args...)
+}
+
+// laplaceIn runs laplace in dir, a copy of the fixtures, so that a test can
+// run it several times on the same saved seeds.
+func laplaceIn(t *testing.T, dir string, env []string, fixture string, args ...string) (string, int) {
+	t.Helper()
 	cmd := exec.Command(laplaceBin, append([]string{"test", "./" + fixture}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)

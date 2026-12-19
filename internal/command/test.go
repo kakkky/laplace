@@ -138,6 +138,15 @@ func (t *tester) testPackage(ctx context.Context, p toolchain.Package) packageRe
 		return done(rep.buildError(p.ImportPath, err, time.Since(start)))
 	}
 	defer cleanup()
+	if t.f.list != "" {
+		res := sim.Run(ctx, simulator.Run{Args: []string{"-test.list=" + t.f.list}, Baseline: true})
+		if res.Failed() {
+			rep.pkgFail(p.ImportPath, string(res.Output), time.Since(start))
+			return done(false)
+		}
+		rep.listed(p.ImportPath, res.Output, time.Since(start))
+		return done(true)
+	}
 	tests, err := listTests(ctx, sim, t.f)
 	if err != nil {
 		rep.pkgFail(p.ImportPath, err.Error(), time.Since(start))
@@ -188,18 +197,23 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 	var buf bytes.Buffer
 	rep := &reporter{w: &buf, json: t.f.json}
 	ok := true
+	var savedRuns, savedFailed int
+	// -seed and -schedule replay only what they name.
 	for _, sv := range loadSaved(p.Dir) {
-		if sv.test != test {
+		if sv.test != test || t.f.replaying() {
 			continue
 		}
+		savedRuns++
 		res, err := t.runOne(ctx, p, sv.flags, test, sv.seed)
 		if err != nil {
 			rep.printf(p.ImportPath, test, "--- FAIL: %s: replaying %s: %v\n", test, sv.path, err)
 			ok = false
+			savedFailed++
 			continue
 		}
 		if res.Failed() {
 			ok = false
+			savedFailed++
 			rep.failure(p, sv.flags, test, res, sv.path, false, true)
 		}
 	}
@@ -240,6 +254,8 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 			rep.unmetAssert(p.ImportPath, test, a, r.runs)
 		}
 	}
+	r.runs += savedRuns
+	r.failed += savedFailed
 	r.ok, r.out = ok, buf.Bytes()
 	return *r
 }

@@ -38,6 +38,9 @@ type testFlags struct {
 	json        bool
 	race        bool
 	tags        string
+	// list prints the tests that match it instead of running them, as
+	// go test -list does.
+	list string
 
 	// testArgs are passed to the test binary (-test.run=..., ...).
 	testArgs []string
@@ -72,13 +75,14 @@ Flags of laplace:
 	               at most -count of them, in a fixed order
 	-schedule n    run only schedule n of -exhaustive (replay)
 
-Flags passed to the test binary: -run, -skip, -timeout, -short, -list,
--shuffle, -fullpath.
+Flags passed to the test binary: -run, -skip, -timeout, -short, -shuffle,
+-fullpath. -list prints the matching tests without running them, as with
+go test.
 `
 
 // passthrough are go test flags forwarded to the test binary as -test.<name>.
 var (
-	passthroughString = []string{"run", "skip", "timeout", "list", "shuffle"}
+	passthroughString = []string{"run", "skip", "timeout", "shuffle"}
 	passthroughBool   = []string{"short", "fullpath"}
 )
 
@@ -104,6 +108,7 @@ func parseTestFlags(args []string) (testFlags, error) {
 	fs.BoolVar(&f.json, "json", false, "")
 	fs.BoolVar(&f.race, "race", false, "")
 	fs.StringVar(&f.tags, "tags", "", "")
+	fs.StringVar(&f.list, "list", "", "")
 	for _, n := range passthroughString {
 		fs.String(n, "", "")
 	}
