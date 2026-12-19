@@ -21,9 +21,14 @@ import (
 // run any number of times, at the same time, each run an execution decided
 // by its seed.
 type Simulator struct {
-	cfg Config
-	rt  wazero.Runtime
-	mod wazero.CompiledModule
+	cfg  Config
+	wasm []byte
+	rt   wazero.Runtime
+	mod  wazero.CompiledModule
+	// interpreted, made on first use, runs the same binary on wazero's
+	// interpreter (see Interpreted).
+	interpreted *Simulator
+	interpreter bool
 	// gated is set when the test calls laplace.SetupComplete, which delays
 	// fault injection until setup is done.
 	gated bool
@@ -136,15 +141,23 @@ func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
 	if _, ok := strategies[cfg.Strategy]; !ok {
 		return nil, fmt.Errorf("unknown strategy %q", cfg.Strategy)
 	}
-	rc := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
-	if cfg.CacheDir != "" {
+	return newSimulator(ctx, wasm, cfg, false)
+}
+
+func newSimulator(ctx context.Context, wasm []byte, cfg Config, interpreter bool) (*Simulator, error) {
+	rc := wazero.NewRuntimeConfig()
+	if interpreter {
+		rc = wazero.NewRuntimeConfigInterpreter()
+	}
+	rc = rc.WithCloseOnContextDone(true)
+	if cfg.CacheDir != "" && !interpreter {
 		cc, err := wazero.NewCompilationCacheWithDir(filepath.Join(cfg.CacheDir, "wazero"))
 		if err == nil {
 			rc = rc.WithCompilationCache(cc)
 		}
 	}
 	rt := wazero.NewRuntimeWithConfig(ctx, rc)
-	sim := &Simulator{cfg: cfg, rt: rt, baselines: map[string]int{}}
+	sim := &Simulator{cfg: cfg, wasm: wasm, rt: rt, interpreter: interpreter, baselines: map[string]int{}}
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		return nil, err
 	}
@@ -185,7 +198,33 @@ func (sim *Simulator) Run(ctx context.Context, run Run) *Result {
 	return sim.run(ctx, run, strategies[sim.cfg.Strategy](run.Seed, opt))
 }
 
-func (sim *Simulator) Close(ctx context.Context) error { return sim.rt.Close(ctx) }
+func (sim *Simulator) Close(ctx context.Context) error {
+	if sim.interpreted != nil {
+		sim.interpreted.Close(ctx)
+	}
+	return sim.rt.Close(ctx)
+}
+
+// Interpreted returns a Simulator of the same binary and Config that runs it
+// on wazero's interpreter instead of its compiler. Its runs are many times
+// slower, but a result that differs from the same run of sim means that
+// wazero's compiler changed what the binary does, as it did when it
+// miscompiled comparisons with 0. It is made on first use.
+func (sim *Simulator) Interpreted(ctx context.Context) (*Simulator, error) {
+	sim.mu.Lock()
+	defer sim.mu.Unlock()
+	if sim.interpreter {
+		return sim, nil
+	}
+	if sim.interpreted == nil {
+		isim, err := newSimulator(ctx, sim.wasm, sim.cfg, true)
+		if err != nil {
+			return nil, err
+		}
+		sim.interpreted = isim
+	}
+	return sim.interpreted, nil
+}
 
 func (r *Result) Failed() bool { return r.ExitCode != 0 || r.Hung || r.Err != nil }
 

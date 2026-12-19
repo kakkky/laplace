@@ -177,7 +177,7 @@ const hungOutputLines = 200
 
 // failure prints a failing run and how to reproduce it. showOutput is false
 // when the run's output was already printed.
-func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *simulator.Result, saved string, nondeterministic, showOutput bool) {
+func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *simulator.Result, saved string, nondeterministic, miscompiled, showOutput bool) {
 	name := test
 	path := p.ImportPath
 	if r.json {
@@ -220,6 +220,9 @@ func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *s
 	}
 	if nondeterministic {
 		pr("    WARNING: replaying %s %d gave a different result; the run is not deterministic\n", numberKind(f), res.Seed)
+	}
+	if miscompiled {
+		pr("    WARNING: on wazero's interpreter %s %d ends otherwise; the failure may come from wazero's compiler rather than the code under test\n", numberKind(f), res.Seed)
 	}
 	if res.Restarts > 0 {
 		pr("    restarted %d time(s) after injected crashes\n", res.Restarts)
@@ -291,7 +294,7 @@ func (r *reporter) replay(p toolchain.Package, f testFlags, test string, res *si
 		r.printf(path, "", "%s", res.Output)
 	}
 	if res.Failed() {
-		r.failure(p, f, test, res, "", false, false)
+		r.failure(p, f, test, res, "", false, false, false)
 	}
 }
 

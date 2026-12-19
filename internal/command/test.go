@@ -217,7 +217,7 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 		if res.Failed() {
 			ok = false
 			savedFailed++
-			rep.failure(p, sv.flags, test, res, sv.path, false, true)
+			rep.failure(p, sv.flags, test, res, sv.path, false, false, true)
 		}
 	}
 
@@ -245,12 +245,13 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 			saved := saveSeed(p.Dir, test, fail.Seed, t.f.savedFlags())
 			// A hung run is cut off at a point of real time, so its replay
 			// would take as long and could end elsewhere.
-			deterministic := true
+			deterministic, miscompiled := true, false
 			if !fail.Hung {
 				again, err := t.replay(ctx, sim, t.f, test, fail.Seed)
 				deterministic = err == nil && again.Hash == fail.Hash && again.ExitCode == fail.ExitCode
+				miscompiled = deterministic && t.interpretedDiffers(ctx, sim, test, fail)
 			}
-			rep.failure(p, t.f, test, fail, saved, !deterministic, true)
+			rep.failure(p, t.f, test, fail, saved, !deterministic, miscompiled, true)
 		}
 		for _, a := range r.unmetAsserts() {
 			ok = false
@@ -261,6 +262,18 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 	r.failed += savedFailed
 	r.ok, r.out = ok, buf.Bytes()
 	return *r
+}
+
+// interpretedDiffers replays a failing run on wazero's interpreter and reports
+// whether it ends otherwise there, which points at wazero's compiler rather
+// than at the code under test.
+func (t *tester) interpretedDiffers(ctx context.Context, sim *simulator.Simulator, test string, fail *simulator.Result) bool {
+	isim, err := sim.Interpreted(ctx)
+	if err != nil {
+		return false
+	}
+	res, err := t.replay(ctx, isim, t.f, test, fail.Seed)
+	return err == nil && !res.Hung && (res.Hash != fail.Hash || res.ExitCode != fail.ExitCode)
 }
 
 // runOne builds the package with f and runs test under seed.

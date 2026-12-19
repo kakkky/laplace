@@ -72,6 +72,10 @@ them turns a found bug into a regression test.
 | `-race` | | off | data race detector inside the simulation |
 | `-tags` | list | | build tags |
 
+A failing seed is replayed once more on wazero's interpreter. If it ends
+otherwise there, the report warns that the failure may come from wazero's
+compiler rather than the code under test.
+
 Like `go test`, laplace prints a package when it finishes. On a terminal, a
 line on stderr meanwhile shows the runs so far.
 
