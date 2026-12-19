@@ -1,4 +1,9 @@
-# laplace
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.svg">
+    <img src=".github/logo.svg" alt="laplace" width="400">
+  </picture>
+</p>
 
 Deterministic simulation testing for Go.
 
