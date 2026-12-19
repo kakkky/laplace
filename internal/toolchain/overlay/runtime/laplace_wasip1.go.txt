@@ -68,8 +68,14 @@ func laplaceWhere(pc uintptr) {
 	if !f.valid() {
 		return
 	}
+	// funcline evicts from its cache with cheaprand, which the runtime also
+	// uses for decisions such as the order of select cases. Keep its
+	// sequence as it is without -v, or tracing a run would change it.
+	mp := getg().m
+	r := mp.cheaprand
 	name := funcname(f)
 	file, line := funcline(f, pc-1)
+	mp.cheaprand = r
 	laplace_where(unsafe.Pointer(unsafe.StringData(name)), uint32(len(name)), unsafe.Pointer(unsafe.StringData(file)), uint32(len(file)), uint32(line))
 }
 
