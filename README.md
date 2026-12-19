@@ -75,6 +75,11 @@ them turns a found bug into a regression test.
 `-run`, `-skip`, `-timeout`, `-short`, `-list`, `-shuffle` and `-fullpath` are
 passed to the test binary as with `go test`.
 
+A run that has not finished after two minutes of real time is reported as hung,
+with the stacks of its goroutines at that point, like the dump of a `go test`
+that times out. Deadlocks that a ticker keeps from looking like deadlocks end
+this way.
+
 ### Where goroutines are switched (`-preempt`)
 
 - `sync`: at synchronization points only (channels, mutexes, `select`, sleeps).
@@ -146,7 +151,8 @@ laplace complements `go test -race` and does not replace it.
 - Bugs that need real parallelism or the weak memory model: the simulation runs
   one goroutine at a time.
 - A loop that neither calls a function nor touches memory never yields; such a
-  run is reported as hung after two minutes of real time.
+  run is reported as hung after two minutes of real time, without the stacks
+  of its goroutines.
 
 ## Layout
 

@@ -46,12 +46,19 @@ func TestMain(m *testing.M) {
 // code.
 func laplace(t *testing.T, fixture string, args ...string) (string, int) {
 	t.Helper()
+	return laplaceEnv(t, nil, fixture, args...)
+}
+
+// laplaceEnv is laplace with env added to the environment of laplace.
+func laplaceEnv(t *testing.T, env []string, fixture string, args ...string) (string, int) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("end-to-end test")
 	}
 	dir := copyFixtures(t)
 	cmd := exec.Command(laplaceBin, append([]string{"test", "./" + fixture}, args...)...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -40,6 +41,12 @@ type execution struct {
 
 	netFaults netFaults
 	fs        *fsys
+
+	// stop is set when the run exceeded Config.Timeout. The next
+	// scheduling decision then asks the guest to print its goroutines and
+	// end, and stopped records that it was asked.
+	stop    atomic.Bool
+	stopped bool
 }
 
 // output collects the guest's stdout and stderr, and the timeline when
@@ -175,4 +182,13 @@ func readString(m api.Module, ptr, n uint32) string {
 		return ""
 	}
 	return string(b)
+}
+
+// stopping reports whether the run exceeded its time, and records that the
+// guest was asked to stop.
+func (e *execution) stopping() bool {
+	if e.stop.Load() {
+		e.stopped = true
+	}
+	return e.stopped
 }

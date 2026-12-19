@@ -55,8 +55,8 @@ type Config struct {
 	// Dir is the package directory, the test's working directory.
 	Dir string
 	// Timeout bounds the real time of one run. A run that exceeds it is
-	// reported as hung (typically a loop that never reaches a scheduling
-	// point).
+	// reported as hung, with the goroutines the guest prints when asked to
+	// stop, or without them when it never reaches a scheduling decision.
 	Timeout time.Duration
 	// Trace records a timeline of decisions and output.
 	Trace bool
@@ -83,7 +83,8 @@ type Result struct {
 	Seed     uint64
 	ExitCode int
 	Output   []byte
-	// Hung is set when the run exceeded Config.Timeout.
+	// Hung is set when the run exceeded Config.Timeout. Output then ends
+	// with the goroutines of the guest when it could print them.
 	Hung bool
 	// Err is set when the module trapped or the host failed.
 	Err error
@@ -208,11 +209,22 @@ func (sim *Simulator) baseline(ctx context.Context, args []string) int {
 	return steps
 }
 
+// stopGrace is how long a run that exceeded Config.Timeout has to print its
+// goroutines before it is cut off.
+const stopGrace = 10 * time.Second
+
 func (sim *Simulator) instance(ctx context.Context, e *execution) (code int, hung bool, err error) {
 	if sim.cfg.Timeout > 0 {
+		// At the timeout the guest is asked, at its next scheduling decision,
+		// to print its goroutines and end. A loop that never reaches one is
+		// cut off a little later.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, sim.cfg.Timeout)
+		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
+		ask := time.AfterFunc(sim.cfg.Timeout, func() { e.stop.Store(true) })
+		defer ask.Stop()
+		cut := time.AfterFunc(sim.cfg.Timeout+stopGrace, cancel)
+		defer cut.Stop()
 	}
 	ctx = context.WithValue(ctx, executionKey{}, e)
 	cfg := e.moduleConfig()
@@ -222,6 +234,9 @@ func (sim *Simulator) instance(ctx context.Context, e *execution) (code int, hun
 	}
 	if e.crashed {
 		return 0, false, nil
+	}
+	if e.stopped {
+		return 1, true, nil
 	}
 	var exit *sys.ExitError
 	switch {

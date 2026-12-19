@@ -42,3 +42,17 @@ func TestE2EMemProfileUnderMcall(t *testing.T) {
 		t.Fatalf("exit code %d, want 0\n%s", code, out)
 	}
 }
+
+// A run that does not finish in time is stopped with the goroutines it had,
+// so that where it is stuck shows without replaying it.
+func TestE2EHungRunPrintsGoroutines(t *testing.T) {
+	t.Parallel()
+	out, code := laplaceEnv(t, []string{"LAPLACE_RUNTIMEOUT=5s"}, "hang", "-count", "1")
+	if code != 1 || !strings.Contains(out, "run did not finish within 5s") ||
+		!strings.Contains(out, "[sync.Mutex.Lock]") || !strings.Contains(out, "hang.TestStuck(") {
+		t.Fatalf("exit code %d, want a hung run with its goroutines\n%s", code, out)
+	}
+	if strings.Contains(out, "not deterministic") {
+		t.Errorf("a hung run was replayed to check determinism\n%s", out)
+	}
+}

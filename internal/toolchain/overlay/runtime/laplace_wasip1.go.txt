@@ -23,6 +23,9 @@ func laplace_preempt_next(goid uint64) int32
 //go:wasmimport laplace config
 func laplace_config(key uint32) uint64
 
+//go:wasmimport laplace stopping
+func laplace_stopping() uint32
+
 const (
 	laplaceConfPreempt  = 1 // 0: sync, 1: call, 2: access
 	laplaceConfCallRate = 2 // a function call yields with probability 1/n
@@ -79,6 +82,11 @@ func laplaceDrainGlobal(pp *p) {
 func laplacePick(pp *p, h, t uint32) {
 	n := t - h
 	if n < 2 {
+		// The host is not asked to pick, so ask it now and then whether the
+		// run should stop, as in a deadlock kept alive by a ticker.
+		if pp.schedtick%64 == 0 && laplace_stopping() != 0 {
+			laplaceStopRun()
+		}
 		return
 	}
 	l := uint32(len(pp.runq))
@@ -86,12 +94,25 @@ func laplacePick(pp *p, h, t uint32) {
 		laplaceGoids[i] = pp.runq[(h+i)%l].ptr().goid
 	}
 	k := laplace_sched_pick(unsafe.Pointer(&laplaceGoids[0]), n)
+	if k == laplaceStop {
+		laplaceStopRun()
+	}
 	if k >= n {
 		throw("laplace: host picked a goroutine out of range")
 	}
 	if k != 0 {
 		pp.runq[h%l], pp.runq[(h+k)%l] = pp.runq[(h+k)%l], pp.runq[h%l]
 	}
+}
+
+// laplaceStop is what sched_pick and yield return when the run exceeded its
+// time and the host wants the goroutines printed before it ends. stopping
+// answers the same question where the host is not otherwise asked.
+const laplaceStop = ^uint32(0)
+
+func laplaceStopRun() {
+	setTraceback("all")
+	fatal("laplace: the run did not finish in time")
 }
 
 func laplaceOthersRunnable() bool {
@@ -145,7 +166,13 @@ func laplaceAccess(addr, size, pc uintptr, write bool) {
 		if gp.m.curg != gp || !canPreemptM(gp.m) || !laplaceOthersRunnable() {
 			return
 		}
-		yield = laplace_yield(gp.goid) != 0
+		switch laplace_yield(gp.goid) {
+		case 0:
+		case laplaceStop:
+			laplaceStopRun()
+		default:
+			yield = true
+		}
 	})
 	if yield {
 		gp.asyncSafePoint = true

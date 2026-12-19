@@ -165,6 +165,9 @@ func strategyOf(f testFlags, seed uint64) string {
 	return simulator.DescribeStrategy(f.strategy, f.pctdepth, seed)
 }
 
+// hungOutputLines is how much of the output of a hung run failure prints.
+const hungOutputLines = 200
+
 // failure prints a failing run and how to reproduce it. showOutput is false
 // when the run's output was already printed.
 func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *simulator.Result, saved string, nondeterministic, showOutput bool) {
@@ -182,11 +185,20 @@ func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *s
 		pr("    %v\n", res.Err)
 	}
 	if showOutput {
-		for _, line := range strings.Split(strings.TrimRight(string(res.Output), "\n"), "\n") {
+		lines := strings.Split(strings.TrimRight(string(res.Output), "\n"), "\n")
+		more := 0
+		if res.Hung && len(lines) > hungOutputLines {
+			// The goroutines of a hung run can be many thousands.
+			lines, more = lines[:hungOutputLines], len(lines)-hungOutputLines
+		}
+		for _, line := range lines {
 			if line == "FAIL" || line == "PASS" {
 				continue
 			}
 			pr("    %s\n", line)
+		}
+		if more > 0 {
+			pr("    ... %d more lines; replay the %s to see them all\n", more, numberKind(f))
 		}
 	}
 	if nondeterministic {

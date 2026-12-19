@@ -53,8 +53,14 @@ type testResult struct {
 }
 
 // runTimeout bounds the real time of a single run. Virtual time is
-// controlled by the test's own -timeout.
-const runTimeout = 2 * time.Minute
+// controlled by the test's own -timeout. LAPLACE_RUNTIMEOUT shortens it for
+// laplace's own end-to-end tests.
+var runTimeout = func() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("LAPLACE_RUNTIMEOUT")); err == nil && d > 0 {
+		return d
+	}
+	return 2 * time.Minute
+}()
 
 // errFailFast cancels the other tests and seeds under -failfast.
 var errFailFast = errors.New("failfast")
@@ -220,8 +226,13 @@ func (t *tester) testOne(ctx context.Context, sim *simulator.Simulator, p toolch
 		if fail := r.failure; fail != nil {
 			ok = false
 			saved := saveSeed(p.Dir, test, fail.Seed, t.f.savedFlags())
-			again, err := t.replay(ctx, sim, t.f, test, fail.Seed)
-			deterministic := err == nil && again.Hash == fail.Hash && again.ExitCode == fail.ExitCode
+			// A hung run is cut off at a point of real time, so its replay
+			// would take as long and could end elsewhere.
+			deterministic := true
+			if !fail.Hung {
+				again, err := t.replay(ctx, sim, t.f, test, fail.Seed)
+				deterministic = err == nil && again.Hash == fail.Hash && again.ExitCode == fail.ExitCode
+			}
 			rep.failure(p, t.f, test, fail, saved, !deterministic, true)
 		}
 		for _, a := range r.unmetAsserts() {

@@ -22,6 +22,10 @@ const callRate = 8
 // call mode.
 const allocMean = 50
 
+// stopRun is the answer of sched_pick and yield that makes the runtime print
+// its goroutines and end the run (laplaceStop).
+const stopRun = ^uint32(0)
+
 // instantiateABI defines the ABI between the test binary and the host: the
 // "laplace" wasm module, whose functions answer from the execution in ctx.
 // They are imported by the runtime, net and syscall changes under
@@ -45,6 +49,9 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 
 	fn("sched_pick", func(ctx context.Context, m api.Module, ptr, n uint32) uint32 {
 		e := executionFrom(ctx)
+		if e.stopping() {
+			return stopRun
+		}
 		buf, _ := m.Memory().Read(ptr, n*8)
 		goids := make([]uint64, n)
 		for i := range goids {
@@ -57,8 +64,18 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 
 	fn("yield", func(ctx context.Context, goid uint64) uint32 {
 		e := executionFrom(ctx)
+		if e.stopping() {
+			return stopRun
+		}
 		if e.sched.Yield(goid) {
 			e.decide("yield", "g%d yields at a memory access", goid)
+			return 1
+		}
+		return 0
+	})
+
+	fn("stopping", func(ctx context.Context) uint32 {
+		if executionFrom(ctx).stopping() {
 			return 1
 		}
 		return 0
