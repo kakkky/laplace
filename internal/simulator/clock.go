@@ -6,6 +6,9 @@ import (
 
 type clock struct {
 	now int64
+	// wallStart is where the wall clock starts relative to the monotonic
+	// clock, drawn per seed.
+	wallStart int64
 	// wallOffset shifts the wall clock (time.Now) relative to the monotonic
 	// clock; clock faults change it to model NTP adjustments.
 	wallOffset int64
@@ -23,7 +26,8 @@ type clockFaults struct {
 	next   int64
 }
 
-// The virtual clock starts at a fixed instant and mostly advances when the
+// The virtual clock starts at a fixed instant (the wall clock at an instant
+// drawn per seed after it) and mostly advances when the
 // guest sleeps with nothing else to run (wasi poll_oneoff), so time-based code
 // runs as fast as the CPU allows and identically for a given seed.
 const epoch = 1767225600_000000000
@@ -35,8 +39,16 @@ const epoch = 1767225600_000000000
 // would keep the clock still forever.
 const yieldTick = 100_000
 
+// wallStartRange bounds how far after the epoch the wall clock starts. The
+// start is drawn per seed, so that code that depends on the date, such as a
+// schedule that fires at midnight on January 1, does not always see the same
+// one, as it would not in reality; the monotonic clock still starts at the
+// epoch.
+const wallStartRange = int64(366 * 24 * time.Hour)
+
 func newClock(e *execution, faults bool) clock {
 	c := clock{now: epoch}
+	c.wallStart = int64(newRNG(e.seed, streamWallStart).next() % uint64(wallStartRange))
 	if faults {
 		c.faults = newClockFaults(e)
 	}
@@ -44,7 +56,7 @@ func newClock(e *execution, faults bool) clock {
 }
 
 func (c *clock) walltime() (int64, int32) {
-	t := c.now + c.wallOffset
+	t := c.now + c.wallStart + c.wallOffset
 	return t / 1e9, int32(t % 1e9)
 }
 

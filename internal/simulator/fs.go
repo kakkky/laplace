@@ -179,7 +179,7 @@ func resize(b []byte, n int64) []byte {
 func clone(b []byte) []byte { return append([]byte(nil), b...) }
 
 func (f *fsys) newInode(mode fs.FileMode) *inode {
-	n := &inode{ino: f.nextIno, mode: mode, mtime: epoch}
+	n := &inode{ino: f.nextIno, mode: mode, mtime: f.now()}
 	f.nextIno++
 	if mode.IsDir() {
 		n.entries = map[string]*inode{}

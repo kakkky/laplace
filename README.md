@@ -124,7 +124,10 @@ and others many.
 - `crash`: kills the program and restarts it on the same disk, which keeps only
   what was synced. Enabled for tests that call `laplace.Restarted`.
 - `clock`: the wall clock (`time.Now`) jumps forward and backward; the
-  monotonic clock (`time.Since`) is unaffected.
+  monotonic clock (`time.Since`) is unaffected. Without it, the wall clock
+  still starts at an instant drawn per seed within a year, so that code that
+  depends on the date or on the phase within a second does not always see the
+  same one.
 
 ## API
 

@@ -23,8 +23,29 @@ func TestClockAdvancesOnSleepYieldAndRead(t *testing.T) {
 		t.Fatalf("two reads %d apart, want %d", got, readTick)
 	}
 	sec, nsec := c.walltime()
-	if sec*1e9+int64(nsec) != c.now {
+	if sec*1e9+int64(nsec) != c.now+c.wallStart {
 		t.Fatal("wall clock and monotonic clock differ without clock faults")
+	}
+}
+
+// The wall clock starts at an instant drawn per seed within a year of the
+// epoch, the same for the same seed; the monotonic clock always starts at
+// the epoch.
+func TestWallClockStartsPerSeed(t *testing.T) {
+	starts := map[int64]bool{}
+	for seed := range uint64(20) {
+		c := newClock(testSim(seed), false)
+		again := newClock(testSim(seed), false)
+		if c.wallStart != again.wallStart {
+			t.Fatalf("seed %d: wall clock starts at %d and %d", seed, c.wallStart, again.wallStart)
+		}
+		if c.wallStart < 0 || c.wallStart >= wallStartRange || c.now != epoch {
+			t.Fatalf("seed %d: wall clock starts %d after the epoch, monotonic at %d", seed, c.wallStart, c.now)
+		}
+		starts[c.wallStart] = true
+	}
+	if len(starts) < 10 {
+		t.Errorf("20 seeds gave only %d wall clock starts", len(starts))
 	}
 }
 
