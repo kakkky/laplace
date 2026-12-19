@@ -1,0 +1,5 @@
+laplace runs Go tests under deterministic simulation.
+
+Usage:
+
+	laplace version   print the version
