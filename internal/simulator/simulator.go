@@ -79,13 +79,29 @@ type Faults struct {
 	Net, Disk, Crash, Clock bool
 }
 
+// Progress is what a hung run did in the last stretch of real time before it
+// was stopped. Virtual time running ahead of real time means the guest was
+// mostly idle, woken by timers only; behind it, the guest was busy.
+type Progress struct {
+	Real    time.Duration
+	Virtual time.Duration
+	Steps   int
+}
+
+// Idle reports whether virtual time ran ahead of real time: the goroutines
+// were waiting and only timers kept the run going, as in a deadlock kept
+// alive by a ticker.
+func (p *Progress) Idle() bool { return p.Virtual > p.Real }
+
 type Result struct {
 	Seed     uint64
 	ExitCode int
 	Output   []byte
 	// Hung is set when the run exceeded Config.Timeout. Output then ends
-	// with the goroutines of the guest when it could print them.
-	Hung bool
+	// with the goroutines of the guest when it could print them, and
+	// Progress tells how it spent its last stretch before the stop.
+	Hung     bool
+	Progress *Progress
 	// Err is set when the module trapped or the host failed.
 	Err error
 	// Steps counts scheduling decisions; Hash identifies the whole sequence
@@ -188,6 +204,7 @@ func (sim *Simulator) run(ctx context.Context, run Run, sched scheduler) *Result
 		res.Restarts++
 		e.restart()
 	}
+	res.Progress = e.progress
 	res.Output = e.out.bytes()
 	res.Steps = e.steps
 	copy(res.Hash[:], e.hash.Sum(nil))
@@ -209,6 +226,12 @@ func (sim *Simulator) baseline(ctx context.Context, args []string) int {
 	return steps
 }
 
+// progressWindow is the stretch before Config.Timeout that Result.Progress
+// describes.
+func progressWindow(timeout time.Duration) time.Duration {
+	return min(10*time.Second, timeout/2)
+}
+
 // stopGrace is how long a run that exceeded Config.Timeout has to print its
 // goroutines before it is cut off.
 const stopGrace = 10 * time.Second
@@ -221,6 +244,8 @@ func (sim *Simulator) instance(ctx context.Context, e *execution) (code int, hun
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
+		mark := time.AfterFunc(sim.cfg.Timeout-progressWindow(sim.cfg.Timeout), func() { e.mark.Store(true) })
+		defer mark.Stop()
 		ask := time.AfterFunc(sim.cfg.Timeout, func() { e.stop.Store(true) })
 		defer ask.Stop()
 		cut := time.AfterFunc(sim.cfg.Timeout+stopGrace, cancel)

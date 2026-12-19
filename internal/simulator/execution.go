@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -49,6 +50,18 @@ type execution struct {
 	// end, and stopped records that it was asked.
 	stop    atomic.Bool
 	stopped bool
+	// mark is set a little before the timeout. The next scheduling decision
+	// records the progress then, in marked, to tell at the stop how the run
+	// spent its last stretch.
+	mark     atomic.Bool
+	marked   *progressMark
+	progress *Progress
+}
+
+type progressMark struct {
+	real  time.Time
+	now   int64
+	steps int
 }
 
 // output collects the guest's stdout and stderr, and the timeline when
@@ -219,8 +232,18 @@ func readString(m api.Module, ptr, n uint32) string {
 // stopping reports whether the run exceeded its time, and records that the
 // guest was asked to stop.
 func (e *execution) stopping() bool {
-	if e.stop.Load() {
+	if e.marked == nil && e.mark.Load() {
+		e.marked = &progressMark{real: time.Now(), now: e.clock.now, steps: e.steps}
+	}
+	if !e.stopped && e.stop.Load() {
 		e.stopped = true
+		if m := e.marked; m != nil {
+			e.progress = &Progress{
+				Real:    time.Since(m.real),
+				Virtual: time.Duration(e.clock.now - m.now),
+				Steps:   e.steps - m.steps,
+			}
+		}
 	}
 	return e.stopped
 }

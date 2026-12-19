@@ -78,7 +78,9 @@ passed to the test binary as with `go test`.
 A run that has not finished after two minutes of real time is reported as hung,
 with the stacks of its goroutines at that point, like the dump of a `go test`
 that times out. Deadlocks that a ticker keeps from looking like deadlocks end
-this way.
+this way. The report tells from its last seconds whether the run was likely
+stuck (idle, with virtual time running ahead as only timers fired) or still
+busy (slow, or spinning).
 
 ### Where goroutines are switched (`-preempt`)
 

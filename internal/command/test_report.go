@@ -180,7 +180,17 @@ func (r *reporter) failure(p toolchain.Package, f testFlags, test string, res *s
 	pr("--- FAIL: %s (%s=%d)\n", name, numberKind(f), res.Seed)
 	switch {
 	case res.Hung:
-		pr("    run did not finish within %v of real time: a loop that never reaches a scheduling point, or a deadlock the runtime cannot detect\n", runTimeout)
+		pr("    run did not finish within %v of real time\n", runTimeout)
+		switch p := res.Progress; {
+		case p == nil:
+			pr("    a loop that never reaches a scheduling point, or a deadlock the runtime cannot detect\n")
+		case p.Idle():
+			pr("    likely stuck: in its last %v it was idle, %v of virtual time passed with %d scheduling decisions, so only timers kept it going\n",
+				p.Real.Round(time.Second), p.Virtual.Round(time.Millisecond), p.Steps)
+		default:
+			pr("    still busy: in its last %v it made %d scheduling decisions and %v of virtual time passed, so it may only be slow, or spinning\n",
+				p.Real.Round(time.Second), p.Steps, p.Virtual.Round(time.Millisecond))
+		}
 	case res.Err != nil:
 		pr("    %v\n", res.Err)
 	}
