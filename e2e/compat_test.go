@@ -1,0 +1,25 @@
+package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+// In-process fakes such as miniredis run unchanged in the simulation.
+func TestE2EMiniredis(t *testing.T) {
+	t.Parallel()
+	out, code := laplace(t, "redis", "-count", "20")
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0\n%s", code, out)
+	}
+}
+
+// Packages that cannot be built for wasip1 are skipped with the reason
+// instead of failing the run.
+func TestE2ESkipsUnsupportedPackage(t *testing.T) {
+	t.Parallel()
+	out, code := laplace(t, "cgo")
+	if code != 0 || !strings.Contains(out, "skip\te2e/cgo\t") || !strings.Contains(out, "does not build for wasip1") {
+		t.Fatalf("exit code %d, want a skip with a reason\n%s", code, out)
+	}
+}

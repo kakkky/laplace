@@ -1,0 +1,35 @@
+//go:build wasip1
+
+package net
+
+import (
+	"time"
+	"unsafe"
+)
+
+const (
+	laplaceEvConnect = 1
+	laplaceEvWrite   = 2
+
+	laplaceActOK     = 0
+	laplaceActRefuse = 1
+	laplaceActDrop   = 2
+	laplaceActReset  = 3
+)
+
+//go:wasmimport laplace net_decide
+func laplace_net_decide(ev int32, src unsafe.Pointer, srcLen int32, dst unsafe.Pointer, dstLen int32, n int32) int64
+
+// laplaceDecide asks the host what happens to a connection attempt or a write
+// between src and dst: the action is in the top byte, a delay in the rest.
+func laplaceDecide(ev int32, src, dst Addr, n int) (act int, delay time.Duration) {
+	s, d := "", ""
+	if src != nil {
+		s = src.String()
+	}
+	if dst != nil {
+		d = dst.String()
+	}
+	r := laplace_net_decide(ev, unsafe.Pointer(unsafe.StringData(s)), int32(len(s)), unsafe.Pointer(unsafe.StringData(d)), int32(len(d)), int32(n))
+	return int(r >> 56), time.Duration(r & (1<<56 - 1))
+}

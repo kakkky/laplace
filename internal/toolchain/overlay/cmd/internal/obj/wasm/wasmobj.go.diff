@@ -1,0 +1,25 @@
+--- a/cmd/internal/obj/wasm/wasmobj.go
++++ b/cmd/internal/obj/wasm/wasmobj.go
+@@ -368,12 +368,20 @@
+ 			// I32GtU
+ 
++			// laplace: stackguard+framesize wraps around when stackguard holds
++			// the stackPreempt sentinel, and the function then runs without
++			// growing its stack. Compare SP-framesize with stackguard instead
++			// (SP-framesize <= stackguard || SP <= framesize).
+ 			p = appendp(p, AGet, regAddr(REG_SP))
++			p = appendp(p, AI32Const, constAddr(framesize-abi.StackSmall))
++			p = appendp(p, AI32Sub)
+ 			p = appendp(p, AGet, regAddr(REGG))
+ 			p = appendp(p, AI32WrapI64)
+ 			p = appendp(p, AI32Load, constAddr(2*int64(ctxt.Arch.PtrSize))) // G.stackguard0
+-			p = appendp(p, AI32Const, constAddr(framesize-abi.StackSmall))
+-			p = appendp(p, AI32Add)
++			p = appendp(p, AI32LeU)
++			p = appendp(p, AGet, regAddr(REG_SP))
++			p = appendp(p, AI32Const, constAddr(framesize-abi.StackSmall))
+ 			p = appendp(p, AI32LeU)
++			p = appendp(p, AI32Or)
+ 		}
+ 		// TODO(neelance): handle wraparound case
+ 

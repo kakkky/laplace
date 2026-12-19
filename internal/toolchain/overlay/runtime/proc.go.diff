@@ -1,0 +1,26 @@
+--- a/runtime/proc.go
++++ b/runtime/proc.go
+@@ -3455,7 +3455,7 @@
+ 	// Check the global runnable queue once in a while to ensure fairness.
+ 	// Otherwise two goroutines can completely occupy the local runqueue
+ 	// by constantly respawning each other.
+-	if pp.schedtick%61 == 0 && !sched.runq.empty() {
++	if false && pp.schedtick%61 == 0 && !sched.runq.empty() {
+ 		lock(&sched.lock)
+ 		gp := globrunqget()
+ 		unlock(&sched.lock)
+@@ -7656,12 +7656,14 @@
+ 		return next.ptr(), true
+ 	}
+ 
++	laplaceDrainGlobal(pp)
+ 	for {
+ 		h := atomic.LoadAcq(&pp.runqhead) // load-acquire, synchronize with other consumers
+ 		t := pp.runqtail
+ 		if t == h {
+ 			return nil, false
+ 		}
++		laplacePick(pp, h, t)
+ 		gp := pp.runq[h%uint32(len(pp.runq))].ptr()
+ 		if atomic.CasRel(&pp.runqhead, h, h+1) { // cas-release, commits consume
+ 			return gp, false

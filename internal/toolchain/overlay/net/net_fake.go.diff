@@ -1,0 +1,57 @@
+--- a/net/net_fake.go
++++ b/net/net_fake.go
+@@ -215,6 +215,7 @@
+ 	writeDeadline atomic.Pointer[deadlineTimer]
+ 
+ 	fakeAddr fakeSockAddr // cached fakeSockAddr equivalent of fd.laddr
++	laplaceBroken bool
+ 
+ 	// The incoming channels hold incoming connections that have not yet been accepted.
+ 	// All of these channels are 1-buffered.
+@@ -253,7 +254,26 @@
+ 
+ 	if peer.fakeNetFD == nil {
+ 		return 0, os.NewSyscallError("write", syscall.EINVAL)
++	}
++	if ffd.laplaceBroken {
++		return len(p), nil
++	}
++	act, delay := laplaceDecide(laplaceEvWrite, ffd.fd.laddr, ffd.fd.raddr, len(p))
++	if delay > 0 {
++		time.Sleep(delay)
+ 	}
++	switch act {
++	case laplaceActDrop:
++		ffd.laplaceBroken = true
++		return len(p), nil
++	case laplaceActReset:
++		q := peer.queue.get()
++		q.noLinger = true
++		q.writeClosed = true
++		peer.queue.put(q)
++		ffd.laplaceBroken = true
++		return 0, os.NewSyscallError("write", syscall.ECONNRESET)
++	}
+ 	return peer.queue.write(ffd.writeDeadline.Load(), p, ffd.fd.laddr.(sockaddr))
+ }
+ 
+@@ -779,6 +799,19 @@
+ 		return wrapErr(err)
+ 	}
+ 	fd.fakeNetFD.queue = newPacketQueue(defaultBuffer)
++	if fd.sotype == syscall.SOCK_STREAM {
++		act, delay := laplaceDecide(laplaceEvConnect, fd.laddr, raddr, 0)
++		if delay > 0 {
++			time.Sleep(delay)
++		}
++		switch act {
++		case laplaceActRefuse:
++			return wrapErr(syscall.ECONNREFUSED)
++		case laplaceActDrop:
++			<-ctx.Done()
++			return wrapErr(syscall.ETIMEDOUT)
++		}
++	}
+ 
+ 	switch fd.sotype {
+ 	case syscall.SOCK_DGRAM:

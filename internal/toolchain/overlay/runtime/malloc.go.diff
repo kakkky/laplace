@@ -1,0 +1,10 @@
+--- a/runtime/malloc.go
++++ b/runtime/malloc.go
+@@ -1065,6 +1065,7 @@
+ //
+ //go:linkname mallocgc
+ func mallocgc(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
++	laplaceMaybePreempt()
+ 	if doubleCheckMalloc {
+ 		if gcphase == _GCmarktermination {
+ 			throw("mallocgc called with gcphase == _GCmarktermination")

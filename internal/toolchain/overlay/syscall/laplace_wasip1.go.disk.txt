@@ -1,0 +1,17 @@
+//go:build wasip1
+
+package syscall
+
+//go:wasmimport laplace fs_errno
+func laplace_fs_errno() uint32
+
+// laplaceErrno recovers the real error of a failed file operation: WASI hosts
+// built on wazero can only report errors such as ENOSPC as EIO.
+func laplaceErrno(errno Errno) Errno {
+	if errno == EIO {
+		if real := laplace_fs_errno(); real != 0 {
+			return Errno(real)
+		}
+	}
+	return errno
+}

@@ -1,0 +1,10 @@
+//go:build wasip1
+
+package runtime
+
+// Hooks used by the in-simulation race detector. Without -race they do
+// nothing.
+
+func laplaceRaceAccess(gp *g, addr, size, pc uintptr, write bool) {}
+func laplaceRaceFuncEnter(callpc uintptr)               {}
+func laplaceRaceFuncExit()                              {}

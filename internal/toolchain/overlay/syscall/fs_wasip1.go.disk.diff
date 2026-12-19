@@ -1,0 +1,29 @@
+--- a/syscall/fs_wasip1.go
++++ b/syscall/fs_wasip1.go
+@@ -887,7 +887,7 @@
+ 
+ func Fsync(fd int) error {
+ 	errno := fd_sync(int32(fd))
+-	return errnoErr(errno)
++	return errnoErr(laplaceErrno(errno))
+ }
+ 
+ func makeIOVec(b []byte) *iovec {
+@@ -908,7 +908,7 @@
+ 	var nwritten size
+ 	errno := fd_write(int32(fd), makeIOVec(b), 1, &nwritten)
+ 	runtime.KeepAlive(b)
+-	return int(nwritten), errnoErr(errno)
++	return int(nwritten), errnoErr(laplaceErrno(errno))
+ }
+ 
+ func Pread(fd int, b []byte, offset int64) (int, error) {
+@@ -922,7 +922,7 @@
+ 	var nwritten size
+ 	errno := fd_pwrite(int32(fd), makeIOVec(b), 1, filesize(offset), &nwritten)
+ 	runtime.KeepAlive(b)
+-	return int(nwritten), errnoErr(errno)
++	return int(nwritten), errnoErr(laplaceErrno(errno))
+ }
+ 
+ func Seek(fd int, offset int64, whence int) (int64, error) {

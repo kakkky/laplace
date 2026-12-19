@@ -1,0 +1,178 @@
+package simulator
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"hash"
+	"sync"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+)
+
+// execution is the state of one run: the decisions taken so far, the clock, the
+// faults and the disk, which survives injected crashes.
+type execution struct {
+	sim   *Simulator
+	args  []string
+	seed  uint64
+	sched scheduler
+
+	yield, net, crash *rng
+
+	clock       clock
+	steps       int
+	hash        hash.Hash
+	faultCounts map[string]int
+	asserts     map[string]*Assert
+	events      []Event
+	out         output
+
+	setupDone bool
+	restarted bool
+	crashed   bool
+	// crashAt is the crash point (counted by points) at which the process
+	// crashes, or 0.
+	crashAt int
+	points  int
+
+	netFaults netFaults
+	fs        *fsys
+}
+
+// output collects the guest's stdout and stderr, and the timeline when
+// tracing.
+type output struct {
+	mu  sync.Mutex
+	buf []byte
+	e   *execution
+}
+
+func executionFrom(ctx context.Context) *execution { return ctx.Value(executionKey{}).(*execution) }
+
+func newExecution(sim *Simulator, run Run, sched scheduler) *execution {
+	seed := run.Seed
+	e := &execution{
+		sim:         sim,
+		seed:        seed,
+		args:        run.Args,
+		yield:       newRNG(seed, streamYield),
+		net:         newRNG(seed, streamNet),
+		crash:       newRNG(seed, streamCrash),
+		hash:        sha256.New(),
+		faultCounts: map[string]int{},
+		asserts:     map[string]*Assert{},
+		setupDone:   !sim.gated,
+	}
+	e.clock = newClock(e, sim.cfg.Faults.Clock && !run.Baseline)
+	e.sched = sched
+	e.netFaults = newNetFaults(e.net, sim.cfg.Faults.Net && !run.Baseline)
+	e.fs = newFS(e, sim.cfg.Faults.Disk && !run.Baseline)
+	e.out.e = e
+	if sim.cfg.Faults.Crash && sim.restartAware && !run.Baseline {
+		// Crash at one of the first tens to thousands of crash points, drawn
+		// per seed; with probability 1/4 not at all, so that the steady
+		// state is tested too.
+		if !e.crash.chance(1, 4) {
+			e.crashAt = 1 + e.crash.intn([]int{20, 200, 2000}[e.crash.intn(3)])
+		}
+	}
+	return e
+}
+
+func (e *execution) moduleConfig() wazero.ModuleConfig {
+	args := append([]string{"laplace.test"}, e.args...)
+	return wazero.NewModuleConfig().
+		WithName("").
+		WithArgs(args...).
+		WithEnv("PWD", e.sim.cfg.Dir).
+		WithEnv("TMPDIR", "/tmp").
+		WithEnv("HOME", "/tmp").
+		WithEnv("LAPLACE", "1").
+		WithStdout(&e.out).
+		WithStderr(&e.out).
+		WithRandSource(newRNG(e.seed, streamGuest+uint64(e.restartCount())*1000)).
+		WithWalltime(e.clock.walltime, 1).
+		WithNanotime(e.clock.nanotime, 1).
+		WithNanosleep(e.clock.sleep).
+		WithOsyield(e.clock.yield).
+		WithFSConfig(e.fs.config())
+}
+
+func (e *execution) restartCount() int {
+	if e.restarted {
+		return int(e.fs.generation)
+	}
+	return 0
+}
+
+func (e *execution) restart() {
+	e.crashed = false
+	e.restarted = true
+	e.crashAt = 0
+	e.fs.crash()
+	e.event("crash", "process crashed; restarting on the same disk")
+}
+
+// decide records a decision in the run's hash and, when tracing, as an event.
+func (e *execution) decide(kind, format string, args ...any) {
+	e.steps++
+	text := fmt.Sprintf(format, args...)
+	fmt.Fprintf(e.hash, "%s %s\n", kind, text)
+	if e.sim.cfg.Trace {
+		e.event(kind, text)
+	}
+	e.crashPoint()
+}
+
+// crashPoint is where the process may crash: every decision and every disk
+// operation after setup.
+func (e *execution) crashPoint() {
+	if e.crashAt == 0 || !e.setupDone {
+		return
+	}
+	e.points++
+	if e.points >= e.crashAt {
+		e.crashed = true
+		e.countFault("crash")
+		panic(errCrash)
+	}
+}
+
+var errCrash = errors.New("laplace: injected crash")
+
+func (e *execution) event(kind, text string) {
+	if e.sim.cfg.Trace {
+		e.events = append(e.events, Event{Time: e.clock.elapsed(), Kind: kind, Text: text})
+	}
+}
+
+func (e *execution) countFault(kind string) {
+	e.faultCounts[kind]++
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	o.buf = append(o.buf, p...)
+	o.mu.Unlock()
+	if o.e.sim.cfg.Trace {
+		o.e.events = append(o.e.events, Event{Time: o.e.clock.elapsed(), Kind: "output", Text: string(p)})
+	}
+	return len(p), nil
+}
+
+func (o *output) bytes() []byte {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]byte(nil), o.buf...)
+}
+
+func readString(m api.Module, ptr, n uint32) string {
+	b, ok := m.Memory().Read(ptr, n)
+	if !ok {
+		return ""
+	}
+	return string(b)
+}

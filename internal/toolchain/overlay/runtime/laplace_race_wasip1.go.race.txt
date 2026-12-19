@@ -1,0 +1,1100 @@
+//go:build wasip1
+
+package runtime
+
+// A happens-before data race detector that replaces ThreadSanitizer in
+// laplace's -race builds. The program runs on a single thread, so none of the
+// state below needs locking. Nothing here may allocate from the Go heap: the
+// hooks run inside mallocgc and on the system stack.
+//
+// Every goroutine (and every timer or cleanup context the runtime creates) is
+// a thread with a vector clock, identified by racectx = tid+1. Memory is
+// shadowed per 8-byte granule by a few recent accesses, each stored as an
+// epoch (tid and clock) plus the byte range and the PC of the access. Two
+// accesses race if they overlap, at least one is a write and the earlier one
+// does not happen before the current thread's clock. Synchronization objects
+// are vector clocks keyed by address.
+//
+// The detector only ever adds happens-before edges compared to the Go memory
+// model (releases merge instead of overwrite, every atomic operation both
+// acquires and releases), so that it misses races rather than report false
+// ones.
+
+import (
+	"internal/abi"
+	"internal/runtime/atomic"
+	"internal/runtime/sys"
+	"unsafe"
+)
+
+const raceenabled = true
+
+const (
+	raceMaxThreads = 1 << 12
+	raceClockBits  = 28
+	raceMaxClock   = 1<<raceClockBits - 1
+	racePCBits     = 17
+	raceMaxPCs     = 1 << racePCBits
+	raceSlots      = 4
+	raceReuseTids  = 256
+
+	// Shadow memory covers the 32-bit wasm address space with a two-level
+	// table of 8 KiB pages.
+	raceAddrLimit = 1 << 32
+	racePageShift = 13
+	raceL1Shift   = 20
+	racePageCells = 1 << (racePageShift - 3)
+	raceL2Pages   = 1 << (raceL1Shift - racePageShift)
+)
+
+// raceShadow is one recorded access, packed as
+// clock:28 | tid:12 | offset:3 | size-1:3 | write:1 | pc index:17.
+// The zero value is an empty slot; clocks start at 1.
+type raceShadow uint64
+
+func makeRaceShadow(clock, tid uint32, off, size uintptr, write bool, pcid uint32) raceShadow {
+	s := raceShadow(clock) | raceShadow(tid)<<28 | raceShadow(off)<<40 | raceShadow(size-1)<<43 | raceShadow(pcid)<<47
+	if write {
+		s |= 1 << 46
+	}
+	return s
+}
+
+func (s raceShadow) clock() uint32 { return uint32(s & raceMaxClock) }
+func (s raceShadow) tid() uint32   { return uint32(s>>28) & (raceMaxThreads - 1) }
+func (s raceShadow) off() uintptr  { return uintptr(s>>40) & 7 }
+func (s raceShadow) size() uintptr { return uintptr(s>>43)&7 + 1 }
+func (s raceShadow) write() bool   { return s>>46&1 != 0 }
+func (s raceShadow) pcid() uint32  { return uint32(s >> 47) }
+
+// raceVC is a vector clock stored in a block from raceAllocBlock.
+type raceVC struct {
+	p   uintptr
+	n   uint32
+	log uint8
+}
+
+func (v *raceVC) clocks() []uint32 {
+	if v.p == 0 {
+		return nil
+	}
+	return unsafe.Slice((*uint32)(unsafe.Pointer(v.p)), v.n)
+}
+
+func (v *raceVC) get(i uint32) uint32 {
+	if i >= v.n {
+		return 0
+	}
+	return v.clocks()[i]
+}
+
+func (v *raceVC) grow(n uint32) {
+	if n <= v.n {
+		return
+	}
+	if v.p == 0 || uintptr(n)*4 > 1<<v.log {
+		log := uint8(5)
+		for 1<<log < uintptr(n)*4 {
+			log++
+		}
+		p := raceAllocBlock(log)
+		if v.p != 0 {
+			memmove(unsafe.Pointer(p), unsafe.Pointer(v.p), uintptr(v.n)*4)
+			raceFreeBlock(v.p, v.log)
+		}
+		v.p, v.log = p, log
+	}
+	v.n = n
+}
+
+func (v *raceVC) set(i, c uint32) {
+	v.grow(i + 1)
+	v.clocks()[i] = c
+}
+
+func (v *raceVC) join(o *raceVC) {
+	v.grow(o.n)
+	dst := v.clocks()
+	for i, c := range o.clocks() {
+		if c > dst[i] {
+			dst[i] = c
+		}
+	}
+}
+
+func (v *raceVC) free() {
+	if v.p != 0 {
+		raceFreeBlock(v.p, v.log)
+	}
+	*v = raceVC{}
+}
+
+// raceBlocks holds free lists of power-of-two blocks. Blocks come from
+// persistentalloc and are never returned to the system.
+var raceBlocks [40]uintptr
+
+func raceAllocBlock(log uint8) uintptr {
+	if p := raceBlocks[log]; p != 0 {
+		raceBlocks[log] = *(*uintptr)(unsafe.Pointer(p))
+		memclrNoHeapPointers(unsafe.Pointer(p), 1<<log)
+		return p
+	}
+	return uintptr(persistentalloc(1<<log, 8, &memstats.other_sys))
+}
+
+func raceFreeBlock(p uintptr, log uint8) {
+	*(*uintptr)(unsafe.Pointer(p)) = raceBlocks[log]
+	raceBlocks[log] = p
+}
+
+type raceThread struct {
+	vc raceVC
+	// clk is the thread's own clock when its tid was last released. A
+	// goroutine reusing the tid continues from it, so that what other
+	// threads know about the previous owner does not cover its accesses.
+	clk      uint32
+	start    uint32 // own clock at the start of the current owner
+	live     bool
+	goid     uint64
+	createPC uintptr
+}
+
+var (
+	raceThreads  [raceMaxThreads]raceThread
+	raceNThreads uint32
+	// raceFreeTids is a FIFO of released tids. A goroutine that reuses a
+	// tid inherits the clock of the previous owner, which hides races
+	// between the two, so tids are reused only once many are free.
+	raceFreeTids               [raceMaxThreads]uint16
+	raceFreeHead, raceFreeTail uint32
+
+	raceErrors int
+)
+
+func raceThreadOf(ctx uintptr) (*raceThread, uint32) {
+	if ctx == 0 || ctx > raceMaxThreads {
+		return nil, 0
+	}
+	return &raceThreads[ctx-1], uint32(ctx - 1)
+}
+
+func (th *raceThread) tick(tid uint32) {
+	if c := th.vc.get(tid); c < raceMaxClock {
+		th.vc.set(tid, c+1)
+	}
+}
+
+// raceFork starts a thread whose clock inherits from parentCtx (none if 0)
+// and returns its racectx, or 0 if there are too many threads, in which case
+// the new goroutine is not checked.
+func raceFork(parentCtx, pc uintptr) uintptr {
+	var tid uint32
+	switch {
+	case raceFreeTail-raceFreeHead >= raceReuseTids || raceNThreads == raceMaxThreads && raceFreeTail != raceFreeHead:
+		tid = uint32(raceFreeTids[raceFreeHead%raceMaxThreads])
+		raceFreeHead++
+	case raceNThreads < raceMaxThreads:
+		tid = raceNThreads
+		raceNThreads++
+	default:
+		return 0
+	}
+	th := &raceThreads[tid]
+	th.live = true
+	th.goid = 0
+	th.createPC = pc
+	th.start = min(th.clk+1, raceMaxClock)
+	if parent, ptid := raceThreadOf(parentCtx); parent != nil {
+		th.vc.join(&parent.vc)
+		parent.tick(ptid)
+	}
+	th.vc.set(tid, th.start)
+	return uintptr(tid) + 1
+}
+
+func raceEnd(ctx uintptr) {
+	th, tid := raceThreadOf(ctx)
+	if th == nil || !th.live {
+		return
+	}
+	th.clk = th.vc.get(tid)
+	th.live = false
+	th.vc.free()
+	raceFreeTids[raceFreeTail%raceMaxThreads] = uint16(tid)
+	raceFreeTail++
+}
+
+// Synchronization objects live in an open-addressing hash table keyed by
+// address. Their granules are flagged in the shadow so that they can be
+// dropped when the memory is freed or reused.
+
+type raceSyncVar struct {
+	addr uintptr
+	vc   raceVC
+}
+
+var raceSyncs struct {
+	p   uintptr // [1<<log]raceSyncVar
+	log uint8
+	n   uintptr
+}
+
+func raceHash(x uintptr) uintptr {
+	return uintptr((uint64(x) * 0x9E3779B97F4A7C15) >> 32)
+}
+
+func raceSyncAt(i uintptr) *raceSyncVar {
+	return (*raceSyncVar)(unsafe.Pointer(raceSyncs.p + i*unsafe.Sizeof(raceSyncVar{})))
+}
+
+func raceSyncFind(addr uintptr, create bool) *raceSyncVar {
+	if create && (raceSyncs.n+1)*2 > 1<<raceSyncs.log {
+		raceSyncGrow()
+	}
+	if raceSyncs.p == 0 {
+		return nil
+	}
+	mask := uintptr(1)<<raceSyncs.log - 1
+	for i := raceHash(addr) & mask; ; i = (i + 1) & mask {
+		e := raceSyncAt(i)
+		if e.addr == addr {
+			return e
+		}
+		if e.addr == 0 {
+			if !create {
+				return nil
+			}
+			e.addr = addr
+			raceSyncs.n++
+			raceMarkSync(addr)
+			return e
+		}
+	}
+}
+
+func raceSyncGrow() {
+	old, oldLog := raceSyncs.p, raceSyncs.log
+	log := max(oldLog+1, 8)
+	raceSyncs.p = raceAllocBlock(log + 5) // up to 32 bytes per entry
+	raceSyncs.log = log
+	if old == 0 {
+		return
+	}
+	mask := uintptr(1)<<log - 1
+	for i := uintptr(0); i < 1<<oldLog; i++ {
+		e := (*raceSyncVar)(unsafe.Pointer(old + i*unsafe.Sizeof(raceSyncVar{})))
+		if e.addr == 0 {
+			continue
+		}
+		j := raceHash(e.addr) & mask
+		for raceSyncAt(j).addr != 0 {
+			j = (j + 1) & mask
+		}
+		*raceSyncAt(j) = *e
+	}
+	raceFreeBlock(old, oldLog+5)
+}
+
+func raceSyncDelete(addr uintptr) {
+	if raceSyncs.p == 0 {
+		return
+	}
+	mask := uintptr(1)<<raceSyncs.log - 1
+	i := raceHash(addr) & mask
+	for {
+		e := raceSyncAt(i)
+		if e.addr == addr {
+			break
+		}
+		if e.addr == 0 {
+			return
+		}
+		i = (i + 1) & mask
+	}
+	raceSyncAt(i).vc.free()
+	// Backward-shift deletion keeps probe sequences intact without
+	// tombstones.
+	for j := i; ; {
+		j = (j + 1) & mask
+		e := raceSyncAt(j)
+		if e.addr == 0 {
+			break
+		}
+		k := raceHash(e.addr) & mask
+		if i <= j && i < k && k <= j || i > j && (i < k || k <= j) {
+			continue
+		}
+		*raceSyncAt(i) = *e
+		i = j
+	}
+	*raceSyncAt(i) = raceSyncVar{}
+	raceSyncs.n--
+}
+
+// Shadow memory.
+
+type racePage [racePageCells][raceSlots]raceShadow
+
+type raceL2 struct {
+	pages [raceL2Pages]uintptr // *racePage
+	syncs [raceL2Pages]uintptr // *[racePageCells / 64]uint64, granules with sync objects
+}
+
+var raceL1 [raceAddrLimit >> raceL1Shift]uintptr // *raceL2
+
+func raceL2For(addr uintptr, create bool) *raceL2 {
+	i := addr >> raceL1Shift
+	if raceL1[i] == 0 {
+		if !create {
+			return nil
+		}
+		raceL1[i] = raceAllocBlock(11) // sizeof(raceL2)
+	}
+	return (*raceL2)(unsafe.Pointer(raceL1[i]))
+}
+
+func raceCell(addr uintptr) *[raceSlots]raceShadow {
+	l2 := raceL2For(addr, true)
+	i := addr >> racePageShift & (raceL2Pages - 1)
+	if l2.pages[i] == 0 {
+		l2.pages[i] = raceAllocBlock(racePageShift + 2) // 32 bytes per granule
+	}
+	return &(*racePage)(unsafe.Pointer(l2.pages[i]))[addr>>3&(racePageCells-1)]
+}
+
+func raceMarkSync(addr uintptr) {
+	if addr >= raceAddrLimit {
+		return
+	}
+	l2 := raceL2For(addr, true)
+	i := addr >> racePageShift & (raceL2Pages - 1)
+	if l2.syncs[i] == 0 {
+		l2.syncs[i] = raceAllocBlock(7)
+	}
+	g := addr >> 3 & (racePageCells - 1)
+	(*[racePageCells / 64]uint64)(unsafe.Pointer(l2.syncs[i]))[g/64] |= 1 << (g % 64)
+}
+
+// raceClear forgets everything about [addr, addr+size), which has just been
+// allocated or freed.
+func raceClear(addr, size uintptr) {
+	end := min(addr+size, raceAddrLimit)
+	for a := addr; a < end; {
+		l2 := raceL2For(a, false)
+		if l2 == nil {
+			a = (a>>raceL1Shift + 1) << raceL1Shift
+			continue
+		}
+		pageEnd := (a>>racePageShift + 1) << racePageShift
+		hi := min(end, pageEnd)
+		i := a >> racePageShift & (raceL2Pages - 1)
+		g0 := a >> 3 & (racePageCells - 1)
+		g1 := (hi-1)>>3&(racePageCells-1) + 1
+		if p := l2.pages[i]; p != 0 {
+			cells := (*racePage)(unsafe.Pointer(p))
+			memclrNoHeapPointers(unsafe.Pointer(&cells[g0]), (g1-g0)*unsafe.Sizeof(cells[0]))
+		}
+		if s := l2.syncs[i]; s != 0 {
+			bits := (*[racePageCells / 64]uint64)(unsafe.Pointer(s))
+			page := a &^ (1<<racePageShift - 1)
+			for g := g0; g < g1; g++ {
+				if bits[g/64] == 0 {
+					g |= 63
+					continue
+				}
+				if bits[g/64]&(1<<(g%64)) == 0 {
+					continue
+				}
+				bits[g/64] &^= 1 << (g % 64)
+				for b := uintptr(0); b < 8; b++ {
+					raceSyncDelete(page + g<<3 + b)
+				}
+			}
+		}
+		a = hi
+	}
+}
+
+// PCs of accesses are interned so that a shadow slot can refer to one.
+var (
+	racePCs     [raceMaxPCs]uintptr
+	raceNPCs    uint32
+	racePCIndex [2 * raceMaxPCs]uint32
+)
+
+func racePCID(pc uintptr) uint32 {
+	if pc == 0 {
+		return 0
+	}
+	mask := uintptr(len(racePCIndex) - 1)
+	for h := raceHash(pc) & mask; ; h = (h + 1) & mask {
+		id := racePCIndex[h]
+		if id == 0 {
+			if raceNPCs+1 >= raceMaxPCs {
+				return 0
+			}
+			raceNPCs++
+			racePCs[raceNPCs] = pc
+			racePCIndex[h] = raceNPCs
+			return raceNPCs
+		}
+		if racePCs[id] == pc {
+			return id
+		}
+	}
+}
+
+// raceAccess checks and records an access by gp. pc is the PC of the access;
+// if it is 0 it is computed when needed as the return PC skip logical frames
+// above raceAccess.
+func raceAccess(gp *g, addr, size uintptr, write bool, pc uintptr, skip int) {
+	if gp != gp.m.curg || size == 0 {
+		return
+	}
+	th, tid := raceThreadOf(gp.racectx)
+	if th == nil {
+		return
+	}
+	// The compiler moves anything that another goroutine could reach off
+	// the stack.
+	if addr >= gp.stack.lo && addr < gp.stack.hi {
+		return
+	}
+	th.goid = gp.goid
+	clk := min(th.vc.get(tid), raceMaxClock)
+	var pcid uint32
+	for a, end := addr, min(addr+size, raceAddrLimit); a < end; {
+		off := a & 7
+		n := min(8-off, end-a)
+		cell := raceCell(a)
+		slot, prev := raceCheck(cell, th, tid, clk, off, n, write)
+		if (slot >= 0 || prev != 0) && pc == 0 {
+			var buf [1]uintptr
+			callers(skip, buf[:])
+			pc = buf[0]
+		}
+		if prev != 0 {
+			raceReport(gp, a, write, pc, a&^7+prev.off(), prev)
+		}
+		if slot >= 0 {
+			if pcid == 0 {
+				pcid = racePCID(pc)
+			}
+			cell[slot] = makeRaceShadow(clk, tid, off, n, write, pcid)
+		}
+		a += n
+	}
+}
+
+var raceEvict uint32
+
+// raceCheck compares an access with the shadow of its granule. It returns the
+// slot to record the access in (-1 if an equivalent access is already
+// recorded) and a conflicting earlier access, if any.
+func raceCheck(cell *[raceSlots]raceShadow, th *raceThread, tid, clk uint32, off, n uintptr, write bool) (slot int, prev raceShadow) {
+	slot, empty := -1, -1
+	for i, s := range cell {
+		if s == 0 {
+			if empty < 0 {
+				empty = i
+			}
+			continue
+		}
+		so, sn := s.off(), s.size()
+		covers := off <= so && so+sn <= off+n
+		// Replacing an earlier write by a read would hide races between the
+		// write and later reads.
+		subsumed := covers && (write || !s.write())
+		if s.tid() == tid {
+			if so == off && sn == n && s.clock() == clk && (s.write() || !write) {
+				return -1, 0
+			}
+			if subsumed && slot < 0 {
+				slot = i
+			}
+			continue
+		}
+		if so+sn <= off || off+n <= so || !write && !s.write() {
+			continue
+		}
+		if s.clock() <= th.vc.get(s.tid()) {
+			if subsumed && slot < 0 {
+				slot = i
+			}
+			continue
+		}
+		if prev == 0 {
+			prev = s
+		}
+	}
+	if slot < 0 {
+		slot = empty
+	}
+	if slot < 0 {
+		raceEvict++
+		slot = int(raceEvict % raceSlots)
+	}
+	return slot, prev
+}
+
+// raceReported remembers the PC pairs (or addresses, when a PC is unknown) of
+// reported races so that each is reported once.
+var raceReported [1024]uintptr
+
+func raceFirstReport(key uintptr) bool {
+	mask := uintptr(len(raceReported) - 1)
+	for i, h := 0, raceHash(key)&mask; i < len(raceReported); i, h = i+1, (h+1)&mask {
+		switch raceReported[h] {
+		case key:
+			return false
+		case 0:
+			raceReported[h] = key
+			return true
+		}
+	}
+	return true
+}
+
+func raceReport(gp *g, addr uintptr, write bool, pc, prevAddr uintptr, prev raceShadow) {
+	prevPC := racePCs[prev.pcid()]
+	key := addr
+	if pc != 0 && prevPC != 0 {
+		key = min(pc, prevPC)*31 ^ max(pc, prevPC)*0x9E3779B9 | 1
+	}
+	if !raceFirstReport(key) {
+		return
+	}
+	raceErrors++
+	th, _ := raceThreadOf(gp.racectx)
+	pt := &raceThreads[prev.tid()]
+	// The tid may have been reused since the earlier access.
+	prevKnown := prev.clock() >= pt.start
+
+	printlock()
+	print("==================\nWARNING: DATA RACE\n")
+	print(raceKind(write), " at ", hex(addr), " by goroutine ", gp.goid, ":\n")
+	racePrintStack(pc)
+	print("\nPrevious ", raceKindLower(prev.write()), " at ", hex(prevAddr), " by ")
+	if prevKnown {
+		print("goroutine ", pt.goid, ":\n")
+	} else {
+		print("a finished goroutine:\n")
+	}
+	racePrintFrame(prevPC, true)
+	print("\nGoroutine ", gp.goid, " (running) created at:\n")
+	racePrintFrame(th.createPC, true)
+	if prevKnown {
+		state := "running"
+		if !pt.live {
+			state = "finished"
+		}
+		print("\nGoroutine ", pt.goid, " (", state, ") created at:\n")
+		racePrintFrame(pt.createPC, true)
+	}
+	print("==================\n")
+	printunlock()
+}
+
+func raceKind(write bool) string {
+	if write {
+		return "Write"
+	}
+	return "Read"
+}
+
+func raceKindLower(write bool) string {
+	if write {
+		return "write"
+	}
+	return "read"
+}
+
+// racePrintStack prints the current goroutine's stack from the frame of pc.
+func racePrintStack(pc uintptr) {
+	var buf [32]uintptr
+	n := callers(1, buf[:])
+	start := 0
+	for i := range n {
+		if buf[i] == pc {
+			start = i
+			break
+		}
+	}
+	for _, pc := range buf[start:n] {
+		if !racePrintFrame(pc, false) {
+			break
+		}
+	}
+}
+
+// racePrintFrame prints the function and line of the return PC pc, including
+// the functions inlined at pc if all is set. It reports false at the end of a
+// goroutine's stack.
+func racePrintFrame(pc uintptr, all bool) bool {
+	f := findfunc(pc)
+	if !f.valid() {
+		print("  ??\n")
+		return true
+	}
+	tracepc := pc
+	if pc > f.entry() {
+		tracepc -= sys.PCQuantum
+	}
+	for iu, uf := newInlineUnwinder(f, tracepc); uf.valid(); uf = iu.next(uf) {
+		sf := iu.srcFunc(uf)
+		if sf.funcID == abi.FuncID_goexit {
+			return false
+		}
+		file, line := iu.fileLine(uf)
+		print("  ")
+		printFuncName(sf.name())
+		print("()\n      ", file, ":", line, "\n")
+		if !all {
+			break
+		}
+	}
+	return true
+}
+
+func raceAcquireCtx(ctx uintptr, addr unsafe.Pointer) {
+	th, _ := raceThreadOf(ctx)
+	if th == nil || addr == nil {
+		return
+	}
+	if sv := raceSyncFind(uintptr(addr), false); sv != nil {
+		th.vc.join(&sv.vc)
+	}
+}
+
+func raceReleaseCtx(ctx uintptr, addr unsafe.Pointer) {
+	th, tid := raceThreadOf(ctx)
+	if th == nil || addr == nil || uintptr(addr) >= raceAddrLimit {
+		return
+	}
+	raceSyncFind(uintptr(addr), true).vc.join(&th.vc)
+	th.tick(tid)
+}
+
+// raceAtomic gives an operation of sync/atomic on addr acquire and/or release
+// semantics.
+func raceAtomic(addr unsafe.Pointer, acquire, release bool) {
+	gp := getg()
+	if gp.raceignore != 0 {
+		return
+	}
+	if acquire {
+		raceAcquireCtx(gp.racectx, addr)
+	}
+	if release {
+		raceReleaseCtx(gp.racectx, addr)
+	}
+}
+
+// Hooks called by the instrumentation of user packages.
+
+func laplaceRaceAccess(gp *g, addr, size, pc uintptr, write bool) {
+	raceAccess(gp, addr, size, write, pc, 0)
+}
+
+func laplaceRaceFuncEnter(callpc uintptr) {}
+func laplaceRaceFuncExit()                {}
+
+// The runtime's race API (see race.go for the ThreadSanitizer version).
+
+func raceinit() (gctx, pctx uintptr) {
+	// The heap is not initialized yet, so the root thread gets its clock
+	// lazily.
+	raceNThreads = 1
+	raceThreads[0].live = true
+	return 1, 1
+}
+
+func racefini() {
+	if raceErrors > 0 {
+		exit(66)
+	}
+}
+
+func raceproccreate() uintptr                         { return 1 }
+func raceprocdestroy(ctx uintptr)                     {}
+func racemapshadow(addr unsafe.Pointer, size uintptr) {}
+
+func racemalloc(p unsafe.Pointer, sz uintptr) { raceClear(uintptr(p), sz) }
+func racefree(p unsafe.Pointer, sz uintptr)   { raceClear(uintptr(p), sz) }
+
+func racegostart(pc uintptr) uintptr {
+	gp := getg()
+	spawn := gp
+	// A system stack carries a racectx only while it runs timers on
+	// behalf of their context.
+	if gp.racectx == 0 && gp.m.curg != nil {
+		spawn = gp.m.curg
+	}
+	if spawn.racectx == 0 && spawn != spawn.m.g0 {
+		return 0
+	}
+	return raceFork(spawn.racectx, pc)
+}
+
+func racegoend() { raceEnd(getg().racectx) }
+
+func racectxstart(pc, spawnctx uintptr) uintptr { return raceFork(spawnctx, pc) }
+func racectxend(racectx uintptr)                { raceEnd(racectx) }
+
+func racereadpc(addr unsafe.Pointer, callerpc, pc uintptr) {
+	raceAccess(getg(), uintptr(addr), 1, false, callerpc, 2)
+}
+
+func racewritepc(addr unsafe.Pointer, callerpc, pc uintptr) {
+	raceAccess(getg(), uintptr(addr), 1, true, callerpc, 2)
+}
+
+func racereadrangepc(addr unsafe.Pointer, sz, callerpc, pc uintptr) {
+	raceAccess(getg(), uintptr(addr), sz, false, callerpc, 2)
+}
+
+func racewriterangepc(addr unsafe.Pointer, sz, callerpc, pc uintptr) {
+	raceAccess(getg(), uintptr(addr), sz, true, callerpc, 2)
+}
+
+func raceReadObjectPC(t *_type, addr unsafe.Pointer, callerpc, pc uintptr) {
+	if k := t.Kind(); k == abi.Array || k == abi.Struct {
+		racereadrangepc(addr, t.Size_, callerpc, pc)
+	} else {
+		racereadpc(addr, callerpc, pc)
+	}
+}
+
+func raceWriteObjectPC(t *_type, addr unsafe.Pointer, callerpc, pc uintptr) {
+	if k := t.Kind(); k == abi.Array || k == abi.Struct {
+		racewriterangepc(addr, t.Size_, callerpc, pc)
+	} else {
+		racewritepc(addr, callerpc, pc)
+	}
+}
+
+func raceacquire(addr unsafe.Pointer) { raceacquireg(getg(), addr) }
+
+func raceacquireg(gp *g, addr unsafe.Pointer) {
+	if getg().raceignore == 0 {
+		raceAcquireCtx(gp.racectx, addr)
+	}
+}
+
+func raceacquirectx(racectx uintptr, addr unsafe.Pointer) { raceAcquireCtx(racectx, addr) }
+
+func racerelease(addr unsafe.Pointer) { racereleaseg(getg(), addr) }
+
+func racereleaseg(gp *g, addr unsafe.Pointer) {
+	if getg().raceignore == 0 {
+		raceReleaseCtx(gp.racectx, addr)
+	}
+}
+
+func racereleaseacquire(addr unsafe.Pointer) { racereleaseacquireg(getg(), addr) }
+
+func racereleaseacquireg(gp *g, addr unsafe.Pointer) {
+	if getg().raceignore == 0 {
+		raceAcquireCtx(gp.racectx, addr)
+		raceReleaseCtx(gp.racectx, addr)
+	}
+}
+
+func racereleasemerge(addr unsafe.Pointer) { racereleasemergeg(getg(), addr) }
+
+func racereleasemergeg(gp *g, addr unsafe.Pointer) { racereleaseg(gp, addr) }
+
+// racefingo makes everything that happened so far happen before the
+// finalizers or cleanups about to run.
+func racefingo() {
+	th, _ := raceThreadOf(getg().racectx)
+	if th == nil {
+		return
+	}
+	th.vc.grow(raceNThreads)
+	vc := th.vc.clocks()
+	for t := range raceNThreads {
+		other := &raceThreads[t]
+		c := other.clk
+		if other.live {
+			c = other.vc.get(t)
+		}
+		vc[t] = max(vc[t], c)
+	}
+}
+
+// internal/race, which sync and other packages use to annotate their
+// synchronization.
+
+//go:linkname race_Acquire internal/race.Acquire
+func race_Acquire(addr unsafe.Pointer) { raceacquire(addr) }
+
+//go:linkname race_Release internal/race.Release
+func race_Release(addr unsafe.Pointer) { racerelease(addr) }
+
+//go:linkname race_ReleaseMerge internal/race.ReleaseMerge
+func race_ReleaseMerge(addr unsafe.Pointer) { racereleasemerge(addr) }
+
+//go:linkname race_Disable internal/race.Disable
+func race_Disable() { getg().raceignore++ }
+
+//go:linkname race_Enable internal/race.Enable
+func race_Enable() { getg().raceignore-- }
+
+//go:linkname race_Read internal/race.Read
+func race_Read(addr unsafe.Pointer) {
+	raceAccess(getg(), uintptr(addr), 1, false, sys.GetCallerPC(), 0)
+}
+
+//go:linkname race_Write internal/race.Write
+func race_Write(addr unsafe.Pointer) {
+	raceAccess(getg(), uintptr(addr), 1, true, sys.GetCallerPC(), 0)
+}
+
+//go:linkname race_ReadRange internal/race.ReadRange
+func race_ReadRange(addr unsafe.Pointer, len int) {
+	raceAccess(getg(), uintptr(addr), uintptr(len), false, sys.GetCallerPC(), 0)
+}
+
+//go:linkname race_WriteRange internal/race.WriteRange
+func race_WriteRange(addr unsafe.Pointer, len int) {
+	raceAccess(getg(), uintptr(addr), uintptr(len), true, sys.GetCallerPC(), 0)
+}
+
+//go:linkname race_ReadPC internal/race.ReadPC
+func race_ReadPC(addr unsafe.Pointer, callerpc, pc uintptr) { racereadpc(addr, callerpc, pc) }
+
+//go:linkname race_WritePC internal/race.WritePC
+func race_WritePC(addr unsafe.Pointer, callerpc, pc uintptr) { racewritepc(addr, callerpc, pc) }
+
+//go:linkname race_ReadObjectPC internal/race.ReadObjectPC
+func race_ReadObjectPC(t *abi.Type, addr unsafe.Pointer, callerpc, pc uintptr) {
+	raceReadObjectPC(t, addr, callerpc, pc)
+}
+
+//go:linkname race_WriteObjectPC internal/race.WriteObjectPC
+func race_WriteObjectPC(t *abi.Type, addr unsafe.Pointer, callerpc, pc uintptr) {
+	raceWriteObjectPC(t, addr, callerpc, pc)
+}
+
+//go:linkname race_Errors internal/race.Errors
+func race_Errors() int { return raceErrors }
+
+// sync/atomic, whose race.s is used instead of asm.s so that these
+// definitions take the place of the assembly ones.
+
+//go:linkname race_atomic_SwapInt32 sync/atomic.SwapInt32
+func race_atomic_SwapInt32(addr *int32, new int32) (old int32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int32(atomic.Xchg((*uint32)(unsafe.Pointer(addr)), uint32(new)))
+}
+
+//go:linkname race_atomic_CompareAndSwapInt32 sync/atomic.CompareAndSwapInt32
+func race_atomic_CompareAndSwapInt32(addr *int32, old, new int32) (swapped bool) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Cas((*uint32)(unsafe.Pointer(addr)), uint32(old), uint32(new))
+}
+
+//go:linkname race_atomic_AddInt32 sync/atomic.AddInt32
+func race_atomic_AddInt32(addr *int32, delta int32) (new int32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int32(atomic.Xadd((*uint32)(unsafe.Pointer(addr)), delta))
+}
+
+//go:linkname race_atomic_LoadInt32 sync/atomic.LoadInt32
+func race_atomic_LoadInt32(addr *int32) (val int32) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return int32(atomic.Load((*uint32)(unsafe.Pointer(addr))))
+}
+
+//go:linkname race_atomic_StoreInt32 sync/atomic.StoreInt32
+func race_atomic_StoreInt32(addr *int32, val int32) {
+	raceAtomic(unsafe.Pointer(addr), false, true)
+	atomic.Store((*uint32)(unsafe.Pointer(addr)), uint32(val))
+}
+
+//go:linkname race_atomic_AndInt32 sync/atomic.AndInt32
+func race_atomic_AndInt32(addr *int32, mask int32) (old int32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int32(atomic.And32((*uint32)(unsafe.Pointer(addr)), uint32(mask)))
+}
+
+//go:linkname race_atomic_OrInt32 sync/atomic.OrInt32
+func race_atomic_OrInt32(addr *int32, mask int32) (old int32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int32(atomic.Or32((*uint32)(unsafe.Pointer(addr)), uint32(mask)))
+}
+
+//go:linkname race_atomic_SwapUint32 sync/atomic.SwapUint32
+func race_atomic_SwapUint32(addr *uint32, new uint32) (old uint32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xchg((*uint32)(unsafe.Pointer(addr)), new)
+}
+
+//go:linkname race_atomic_CompareAndSwapUint32 sync/atomic.CompareAndSwapUint32
+func race_atomic_CompareAndSwapUint32(addr *uint32, old, new uint32) (swapped bool) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Cas((*uint32)(unsafe.Pointer(addr)), old, new)
+}
+
+//go:linkname race_atomic_AddUint32 sync/atomic.AddUint32
+func race_atomic_AddUint32(addr *uint32, delta uint32) (new uint32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xadd((*uint32)(unsafe.Pointer(addr)), int32(delta))
+}
+
+//go:linkname race_atomic_LoadUint32 sync/atomic.LoadUint32
+func race_atomic_LoadUint32(addr *uint32) (val uint32) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return atomic.Load((*uint32)(unsafe.Pointer(addr)))
+}
+
+//go:linkname race_atomic_StoreUint32 sync/atomic.StoreUint32
+func race_atomic_StoreUint32(addr *uint32, val uint32) {
+	raceAtomic(unsafe.Pointer(addr), false, true)
+	atomic.Store((*uint32)(unsafe.Pointer(addr)), val)
+}
+
+//go:linkname race_atomic_AndUint32 sync/atomic.AndUint32
+func race_atomic_AndUint32(addr *uint32, mask uint32) (old uint32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.And32((*uint32)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_OrUint32 sync/atomic.OrUint32
+func race_atomic_OrUint32(addr *uint32, mask uint32) (old uint32) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Or32((*uint32)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_SwapInt64 sync/atomic.SwapInt64
+func race_atomic_SwapInt64(addr *int64, new int64) (old int64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int64(atomic.Xchg64((*uint64)(unsafe.Pointer(addr)), uint64(new)))
+}
+
+//go:linkname race_atomic_CompareAndSwapInt64 sync/atomic.CompareAndSwapInt64
+func race_atomic_CompareAndSwapInt64(addr *int64, old, new int64) (swapped bool) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Cas64((*uint64)(unsafe.Pointer(addr)), uint64(old), uint64(new))
+}
+
+//go:linkname race_atomic_AddInt64 sync/atomic.AddInt64
+func race_atomic_AddInt64(addr *int64, delta int64) (new int64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int64(atomic.Xadd64((*uint64)(unsafe.Pointer(addr)), delta))
+}
+
+//go:linkname race_atomic_LoadInt64 sync/atomic.LoadInt64
+func race_atomic_LoadInt64(addr *int64) (val int64) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return int64(atomic.Load64((*uint64)(unsafe.Pointer(addr))))
+}
+
+//go:linkname race_atomic_StoreInt64 sync/atomic.StoreInt64
+func race_atomic_StoreInt64(addr *int64, val int64) {
+	raceAtomic(unsafe.Pointer(addr), false, true)
+	atomic.Store64((*uint64)(unsafe.Pointer(addr)), uint64(val))
+}
+
+//go:linkname race_atomic_AndInt64 sync/atomic.AndInt64
+func race_atomic_AndInt64(addr *int64, mask int64) (old int64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int64(atomic.And64((*uint64)(unsafe.Pointer(addr)), uint64(mask)))
+}
+
+//go:linkname race_atomic_OrInt64 sync/atomic.OrInt64
+func race_atomic_OrInt64(addr *int64, mask int64) (old int64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return int64(atomic.Or64((*uint64)(unsafe.Pointer(addr)), uint64(mask)))
+}
+
+//go:linkname race_atomic_SwapUint64 sync/atomic.SwapUint64
+func race_atomic_SwapUint64(addr *uint64, new uint64) (old uint64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xchg64((*uint64)(unsafe.Pointer(addr)), new)
+}
+
+//go:linkname race_atomic_CompareAndSwapUint64 sync/atomic.CompareAndSwapUint64
+func race_atomic_CompareAndSwapUint64(addr *uint64, old, new uint64) (swapped bool) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Cas64((*uint64)(unsafe.Pointer(addr)), old, new)
+}
+
+//go:linkname race_atomic_AddUint64 sync/atomic.AddUint64
+func race_atomic_AddUint64(addr *uint64, delta uint64) (new uint64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xadd64((*uint64)(unsafe.Pointer(addr)), int64(delta))
+}
+
+//go:linkname race_atomic_LoadUint64 sync/atomic.LoadUint64
+func race_atomic_LoadUint64(addr *uint64) (val uint64) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return atomic.Load64((*uint64)(unsafe.Pointer(addr)))
+}
+
+//go:linkname race_atomic_StoreUint64 sync/atomic.StoreUint64
+func race_atomic_StoreUint64(addr *uint64, val uint64) {
+	raceAtomic(unsafe.Pointer(addr), false, true)
+	atomic.Store64((*uint64)(unsafe.Pointer(addr)), val)
+}
+
+//go:linkname race_atomic_AndUint64 sync/atomic.AndUint64
+func race_atomic_AndUint64(addr *uint64, mask uint64) (old uint64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.And64((*uint64)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_OrUint64 sync/atomic.OrUint64
+func race_atomic_OrUint64(addr *uint64, mask uint64) (old uint64) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Or64((*uint64)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_SwapUintptr sync/atomic.SwapUintptr
+func race_atomic_SwapUintptr(addr *uintptr, new uintptr) (old uintptr) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xchguintptr((*uintptr)(unsafe.Pointer(addr)), new)
+}
+
+//go:linkname race_atomic_CompareAndSwapUintptr sync/atomic.CompareAndSwapUintptr
+func race_atomic_CompareAndSwapUintptr(addr *uintptr, old, new uintptr) (swapped bool) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Casuintptr((*uintptr)(unsafe.Pointer(addr)), old, new)
+}
+
+//go:linkname race_atomic_AddUintptr sync/atomic.AddUintptr
+func race_atomic_AddUintptr(addr *uintptr, delta uintptr) (new uintptr) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Xadduintptr((*uintptr)(unsafe.Pointer(addr)), delta)
+}
+
+//go:linkname race_atomic_LoadUintptr sync/atomic.LoadUintptr
+func race_atomic_LoadUintptr(addr *uintptr) (val uintptr) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return atomic.Loaduintptr((*uintptr)(unsafe.Pointer(addr)))
+}
+
+//go:linkname race_atomic_StoreUintptr sync/atomic.StoreUintptr
+func race_atomic_StoreUintptr(addr *uintptr, val uintptr) {
+	raceAtomic(unsafe.Pointer(addr), false, true)
+	atomic.Storeuintptr((*uintptr)(unsafe.Pointer(addr)), val)
+}
+
+//go:linkname race_atomic_AndUintptr sync/atomic.AndUintptr
+func race_atomic_AndUintptr(addr *uintptr, mask uintptr) (old uintptr) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Anduintptr((*uintptr)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_OrUintptr sync/atomic.OrUintptr
+func race_atomic_OrUintptr(addr *uintptr, mask uintptr) (old uintptr) {
+	raceAtomic(unsafe.Pointer(addr), true, true)
+	return atomic.Oruintptr((*uintptr)(unsafe.Pointer(addr)), mask)
+}
+
+//go:linkname race_atomic_LoadPointer sync/atomic.LoadPointer
+func race_atomic_LoadPointer(addr *unsafe.Pointer) (val unsafe.Pointer) {
+	raceAtomic(unsafe.Pointer(addr), true, false)
+	return atomic.Loadp(unsafe.Pointer(addr))
+}

@@ -1,0 +1,164 @@
+//go:build wasip1
+
+package runtime
+
+import (
+	"internal/runtime/sys"
+	"unsafe"
+)
+
+// Every scheduling decision that could differ between runs is delegated to the
+// laplace host, which derives it from the seed. The host module is always
+// present because this file only ends up in binaries built by laplace.
+
+//go:wasmimport laplace sched_pick
+func laplace_sched_pick(goids unsafe.Pointer, n uint32) uint32
+
+//go:wasmimport laplace yield
+func laplace_yield(goid uint64) uint32
+
+//go:wasmimport laplace preempt_next
+func laplace_preempt_next(goid uint64) int32
+
+//go:wasmimport laplace config
+func laplace_config(key uint32) uint64
+
+const (
+	laplaceConfPreempt  = 1 // 0: sync, 1: call, 2: access
+	laplaceConfCallRate = 2 // a function call yields with probability 1/n
+)
+
+const (
+	laplacePreemptSync = iota
+	laplacePreemptCall
+	laplacePreemptAccess
+)
+
+var (
+	laplaceReady    bool
+	laplacePreempt  uint64
+	laplaceCallRate uint32
+	laplaceAllocs   int32 = -1
+)
+
+// laplaceInit is called lazily because the runtime calls into the scheduler
+// before package initialization of runtime has run.
+func laplaceInit() {
+	if laplaceReady {
+		return
+	}
+	laplaceReady = true
+	laplacePreempt = laplace_config(laplaceConfPreempt)
+	laplaceCallRate = uint32(laplace_config(laplaceConfCallRate))
+}
+
+var laplaceGoids [256]uint64
+
+// laplaceDrainGlobal moves the global run queue into pp's local queue so that
+// the host sees every runnable goroutine in a single list.
+func laplaceDrainGlobal(pp *p) {
+	if sched.runq.empty() {
+		return
+	}
+	lock(&sched.lock)
+	for !sched.runq.empty() {
+		h := pp.runqhead
+		t := pp.runqtail
+		if t-h >= uint32(len(pp.runq)) {
+			break
+		}
+		gp := sched.runq.pop()
+		pp.runq[t%uint32(len(pp.runq))].set(gp)
+		pp.runqtail = t + 1
+	}
+	unlock(&sched.lock)
+}
+
+// laplacePick asks the host which goroutine runs next and moves it to the
+// head of the local run queue.
+func laplacePick(pp *p, h, t uint32) {
+	n := t - h
+	if n < 2 {
+		return
+	}
+	l := uint32(len(pp.runq))
+	for i := uint32(0); i < n; i++ {
+		laplaceGoids[i] = pp.runq[(h+i)%l].ptr().goid
+	}
+	k := laplace_sched_pick(unsafe.Pointer(&laplaceGoids[0]), n)
+	if k >= n {
+		throw("laplace: host picked a goroutine out of range")
+	}
+	if k != 0 {
+		pp.runq[h%l], pp.runq[(h+k)%l] = pp.runq[(h+k)%l], pp.runq[h%l]
+	}
+}
+
+func laplaceOthersRunnable() bool {
+	return !sched.runq.empty() || !runqempty(getg().m.p.ptr())
+}
+
+// laplaceMaybePreempt is called on every allocation in call mode. wasm has no
+// asynchronous preemption, so a goroutine that allocates in a loop would
+// otherwise never give up the CPU between calls the compiler did not hook.
+func laplaceMaybePreempt() {
+	laplaceInit()
+	if laplacePreempt != laplacePreemptCall {
+		return
+	}
+	gp := getg()
+	if gp.m.curg != gp || gp.m.locks != 0 {
+		return
+	}
+	if laplaceAllocs < 0 {
+		laplaceAllocs = laplace_preempt_next(0)
+	}
+	laplaceAllocs--
+	if laplaceAllocs > 0 {
+		return
+	}
+	laplaceAllocs = laplace_preempt_next(gp.goid)
+	gp.preempt = true
+	gp.stackguard0 = stackPreempt
+}
+
+// laplaceAccess is the interleaving point inserted before memory accesses of
+// user packages in access mode (via the compiler's race instrumentation). pc
+// is the instrumented access in user code.
+func laplaceAccess(addr, size, pc uintptr, write bool) {
+	laplaceInit()
+	gp := getg()
+	laplaceRaceAccess(gp, addr, size, pc, write)
+	if addr >= gp.stack.lo && addr < gp.stack.hi {
+		return // goroutine-local stack memory cannot be shared
+	}
+	if gp.m.curg != gp || !canPreemptM(gp.m) || !laplaceOthersRunnable() {
+		return
+	}
+	if laplace_yield(gp.goid) != 0 {
+		Gosched()
+	}
+}
+
+func raceread(addr uintptr)             { laplaceAccess(addr, 1, sys.GetCallerPC(), false) }
+func racewrite(addr uintptr)            { laplaceAccess(addr, 1, sys.GetCallerPC(), true) }
+func racereadrange(addr, size uintptr)  { laplaceAccess(addr, size, sys.GetCallerPC(), false) }
+func racewriterange(addr, size uintptr) { laplaceAccess(addr, size, sys.GetCallerPC(), true) }
+func racefuncenter(callpc uintptr)      { laplaceRaceFuncEnter(callpc) }
+func racefuncexit()                     { laplaceRaceFuncExit() }
+
+// laplaceMayMoreStack runs at the prologue of every function of user packages
+// in call mode (-d=maymorestack). It cannot call the host because it must not
+// grow the stack, so the decision uses cheaprand, which the host seeds.
+//
+//go:nosplit
+//go:linkname laplaceMayMoreStack
+func laplaceMayMoreStack() {
+	gp := getg()
+	if gp == gp.m.g0 || gp == gp.m.gsignal || !laplaceReady || laplaceCallRate == 0 {
+		return
+	}
+	if cheaprand()%laplaceCallRate == 0 && gp.stackguard0 < stackPoisonMin {
+		gp.stackguard0 = stackPreempt
+	}
+}
