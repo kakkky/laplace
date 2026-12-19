@@ -72,6 +72,9 @@ them turns a found bug into a regression test.
 | `-race` | | off | data race detector inside the simulation |
 | `-tags` | list | | build tags |
 
+Like `go test`, laplace prints a package when it finishes. On a terminal, a
+line on stderr meanwhile shows the runs so far.
+
 `-run`, `-skip`, `-timeout`, `-short`, `-shuffle` and `-fullpath` are passed to
 the test binary as with `go test`, and `-list` prints the matching tests
 without running them.

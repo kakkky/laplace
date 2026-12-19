@@ -24,9 +24,10 @@ import (
 // tester runs one laplace test: packages, then the tests of each, then the
 // seeds of each test, all at the same time.
 type tester struct {
-	tc    *toolchain.Toolchain
-	f     testFlags
-	slots slots
+	tc     *toolchain.Toolchain
+	f      testFlags
+	slots  slots
+	status *status
 }
 
 // slots bound the runs of the simulator that execute at the same time,
@@ -86,8 +87,10 @@ func runTest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "laplace:", err)
 		return 2
 	}
-	t := &tester{tc: tc, f: f, slots: make(slots, f.parallel)}
-	if !t.run(context.Background(), pkgs, stdout) {
+	t := &tester{tc: tc, f: f, slots: make(slots, f.parallel), status: newStatus(stderr, f.json)}
+	ok := t.run(context.Background(), pkgs, stdout)
+	t.status.close()
+	if !ok {
 		return 1
 	}
 	return 0
@@ -106,7 +109,7 @@ func (t *tester) run(ctx context.Context, pkgs []toolchain.Package, w io.Writer)
 		}
 		for _, r := range results {
 			res, _ := r.Wait()
-			w.Write(res.out)
+			t.status.write(w, res.out)
 			ok = ok && res.ok
 		}
 		return nil
@@ -335,6 +338,7 @@ func (t *tester) runSeed(ctx context.Context, sim *simulator.Simulator, args []s
 	if res == nil {
 		return &simulator.Result{Seed: seed, Err: ctx.Err()}
 	}
+	t.status.ran(res.Failed())
 	return res
 }
 
