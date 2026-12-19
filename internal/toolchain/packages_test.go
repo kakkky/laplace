@@ -1,0 +1,43 @@
+package toolchain
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestListPackages(t *testing.T) {
+	workDir := setupTempModule(t, "m", map[string]string{
+		"a/a.go": "package a\n",
+		"b/b.go": "package b\n",
+	})
+	tc, err := New(workDir)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name     string
+		patterns []string
+		want     []Package
+	}{
+		{name: "all", patterns: []string{"./..."}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
+		{name: "one dir", patterns: []string{"./a"}, want: []Package{{ImportPath: "m/a"}}},
+		{name: "two dirs", patterns: []string{"./a", "./b"}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
+		{name: "import path", patterns: []string{"m/..."}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
+		{
+			name:     "missing dir",
+			patterns: []string{"./nothing"},
+			want: []Package{{
+				ImportPath: "./nothing",
+				Error:      &PackageError{Err: "stat " + filepath.Join(workDir, "nothing") + ": directory not found"},
+			}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pkgs, err := tc.ListPackages(tt.patterns)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, pkgs)
+		})
+	}
+}

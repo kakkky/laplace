@@ -52,7 +52,7 @@ func runVersion(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "laplace %s\n", laplaceVersion)
 
-	tc, err := toolchain.New()
+	tc, err := toolchain.New(".")
 	if err != nil {
 		return err
 	}
