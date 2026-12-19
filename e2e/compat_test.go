@@ -33,3 +33,12 @@ func TestE2ECompareWithZero(t *testing.T) {
 		t.Fatalf("exit code %d, want 0\n%s", code, out)
 	}
 }
+
+// The memory profiler unwinds the system stack under mcall without crashing.
+func TestE2EMemProfileUnderMcall(t *testing.T) {
+	t.Parallel()
+	out, code := laplace(t, "memprofile", "-count", "3")
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0\n%s", code, out)
+	}
+}

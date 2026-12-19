@@ -1,0 +1,17 @@
+--- a/runtime/traceback.go
++++ b/runtime/traceback.go
+@@ -331,6 +331,14 @@
+ 		}
+ 	}
+
++	// laplace: on wasm, mcall switches to g0 without marking itself SPWRITE
++	// and puts the argument of fn where its return PC would be, so an
++	// unwind of g0 through it reads garbage. That happens when a memory
++	// profile sample is taken under mcall, as when park_m grows the timer
++	// heap. Stop there, as other architectures do.
++	if f.funcID == abi.FuncID_mcall {
++		flag |= abi.FuncFlagTopFrame
++	}
+ 	// Derive link register.
+ 	if flag&abi.FuncFlagTopFrame != 0 {
+ 		// This function marks the top of the stack. Stop the traceback.
