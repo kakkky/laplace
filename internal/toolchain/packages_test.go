@@ -6,10 +6,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kakkky/laplace/internal/testhelper"
 )
 
 func TestListPackages(t *testing.T) {
-	workDir := setupTempModule(t, "m", map[string]string{
+	workDir := testhelper.SetupTempModule(t, "m", map[string]string{
 		"a/a.go": "package a\n",
 		"b/b.go": "package b\n",
 	})

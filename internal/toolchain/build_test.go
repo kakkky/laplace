@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kakkky/laplace/internal/testhelper"
 )
 
 func TestBuildPackageTest(t *testing.T) {
@@ -38,7 +40,7 @@ func TestBuildPackageTest(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			workDir := setupTempModule(t, "m", tt.files)
+			workDir := testhelper.SetupTempModule(t, "m", tt.files)
 			tc, err := New(workDir)
 			require.NoError(t, err)
 
