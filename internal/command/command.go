@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+
+	"github.com/kakkky/laplace/internal/toolchain"
 )
 
 const (
@@ -44,11 +46,22 @@ func run(args []string, stdout io.Writer) error {
 }
 
 func runVersion(w io.Writer) error {
-	v := "(devel)"
+	laplaceVersion := "(devel)"
 	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-		v = bi.Main.Version
+		laplaceVersion = bi.Main.Version
 	}
-	fmt.Fprintf(w, "laplace %s\n", v)
+	fmt.Fprintf(w, "laplace %s\n", laplaceVersion)
+
+	tc, err := toolchain.New()
+	if err != nil {
+		return err
+	}
+	goVersion := tc.GoVersion()
+	if toolchain.IsSupportedGoVersion(goVersion) {
+		fmt.Fprintf(w, "go: %s (supported)\n", goVersion)
+	} else {
+		fmt.Fprintf(w, "go: %s (not supported; supported: %s)\n", goVersion, toolchain.SupportedGoVersions())
+	}
 	return nil
 }
 
