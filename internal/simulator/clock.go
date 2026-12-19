@@ -23,7 +23,7 @@ type clockFaults struct {
 	next   int64
 }
 
-// The virtual clock starts at a fixed instant and only advances when the
+// The virtual clock starts at a fixed instant and mostly advances when the
 // guest sleeps with nothing else to run (wasi poll_oneoff), so time-based code
 // runs as fast as the CPU allows and identically for a given seed.
 const epoch = 1767225600_000000000
@@ -48,7 +48,17 @@ func (c *clock) walltime() (int64, int32) {
 	return t / 1e9, int32(t % 1e9)
 }
 
-func (c *clock) nanotime() int64 { return c.now }
+// readTick advances time on every read of the clock, as real time passes
+// between two reads. Without it, code that polls the clock until a deadline,
+// compares a deadline with a later time.Now, or spins on Gosched while
+// another goroutine sleeps would see time stand still. The runtime reads the
+// clock when it checks timers at each scheduling decision.
+const readTick = 1000
+
+func (c *clock) nanotime() int64 {
+	c.advance(readTick)
+	return c.now
+}
 
 func (c *clock) sleep(ns int64) {
 	c.advance(ns)
