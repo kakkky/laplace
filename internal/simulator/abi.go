@@ -47,11 +47,22 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 		return 0
 	})
 
-	fn("sched_pick", func(ctx context.Context, m api.Module, ptr, n uint32) uint32 {
+	// The functions called at every scheduling point are defined on the
+	// stack directly: WithFunc calls through reflect, which took a tenth of
+	// the time of runs with many goroutines.
+	hot := func(name string, params, results []api.ValueType, f api.GoModuleFunc) {
+		b.NewFunctionBuilder().WithGoModuleFunction(f, params, results).Export(name)
+	}
+	i32, i64 := api.ValueTypeI32, api.ValueTypeI64
+
+	// sched_pick(goids *uint64, n uint32) uint32
+	hot("sched_pick", []api.ValueType{i32, i32}, []api.ValueType{i32}, func(ctx context.Context, m api.Module, stack []uint64) {
 		e := executionFrom(ctx)
 		if e.stopping() {
-			return stopRun
+			stack[0] = api.EncodeU32(stopRun)
+			return
 		}
+		ptr, n := api.DecodeU32(stack[0]), api.DecodeU32(stack[1])
 		buf, _ := m.Memory().Read(ptr, n*8)
 		goids := make([]uint64, n)
 		for i := range goids {
@@ -59,35 +70,40 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 		}
 		k := e.sched.Pick(goids)
 		e.decide("sched", "run g%d of %v", goids[k], goids)
-		return uint32(k)
+		stack[0] = api.EncodeU32(uint32(k))
 	})
 
-	fn("yield", func(ctx context.Context, goid uint64) uint32 {
+	// yield(goid uint64) uint32
+	hot("yield", []api.ValueType{i64}, []api.ValueType{i32}, func(ctx context.Context, m api.Module, stack []uint64) {
 		e := executionFrom(ctx)
-		if e.stopping() {
-			return stopRun
-		}
-		if e.sched.Yield(goid) {
+		goid := stack[0]
+		switch {
+		case e.stopping():
+			stack[0] = api.EncodeU32(stopRun)
+		case e.sched.Yield(goid):
 			e.decide("yield", "g%d yields at a memory access", goid)
-			return 1
+			stack[0] = 1
+		default:
+			stack[0] = 0
 		}
-		return 0
 	})
 
-	fn("stopping", func(ctx context.Context) uint32 {
+	// stopping() uint32
+	hot("stopping", nil, []api.ValueType{i32}, func(ctx context.Context, m api.Module, stack []uint64) {
+		stack[0] = 0
 		if executionFrom(ctx).stopping() {
-			return 1
+			stack[0] = 1
 		}
-		return 0
 	})
 
-	fn("preempt_next", func(ctx context.Context, goid uint64) int32 {
+	// preempt_next(goid uint64) int32
+	hot("preempt_next", []api.ValueType{i64}, []api.ValueType{i32}, func(ctx context.Context, m api.Module, stack []uint64) {
 		e := executionFrom(ctx)
-		if goid != 0 {
+		if goid := stack[0]; goid != 0 {
 			e.sched.Preempted(goid)
 			e.decide("preempt", "g%d preempted", goid)
 		}
-		return int32(1 + e.yield.intn(2*allocMean))
+		stack[0] = api.EncodeI32(int32(1 + e.yield.intn(2*allocMean)))
 	})
 
 	fn("net_decide", func(ctx context.Context, m api.Module, ev int32, sp, sl, dp, dl uint32, n int32) int64 {

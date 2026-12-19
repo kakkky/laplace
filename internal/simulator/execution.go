@@ -2,10 +2,11 @@ package simulator
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash"
+	"hash/fnv"
 	"sync"
 	"sync/atomic"
 
@@ -26,6 +27,7 @@ type execution struct {
 	clock       clock
 	steps       int
 	hash        hash.Hash
+	hashBuf     []byte
 	faultCounts map[string]int
 	asserts     map[string]*Assert
 	events      []Event
@@ -68,7 +70,7 @@ func newExecution(sim *Simulator, run Run, sched scheduler) *execution {
 		yield:       newRNG(seed, streamYield),
 		net:         newRNG(seed, streamNet),
 		crash:       newRNG(seed, streamCrash),
-		hash:        sha256.New(),
+		hash:        fnv.New64a(),
 		faultCounts: map[string]int{},
 		asserts:     map[string]*Assert{},
 		setupDone:   !sim.gated,
@@ -124,14 +126,44 @@ func (e *execution) restart() {
 }
 
 // decide records a decision in the run's hash and, when tracing, as an event.
+//
+// The text is only formatted when tracing: decisions are made at every
+// scheduling point, and formatting them took most of the host's time.
 func (e *execution) decide(kind, format string, args ...any) {
 	e.steps++
-	text := fmt.Sprintf(format, args...)
-	fmt.Fprintf(e.hash, "%s %s\n", kind, text)
+	e.hashDecision(kind, format, args)
 	if e.sim.cfg.Trace {
-		e.event(kind, text)
+		e.event(kind, fmt.Sprintf(format, args...))
 	}
 	e.crashPoint()
+}
+
+// hashDecision writes a decision to the run's hash in a form that identifies
+// it as its formatted text would.
+func (e *execution) hashDecision(kind, format string, args []any) {
+	b := e.hashBuf[:0]
+	b = append(b, kind...)
+	b = append(b, 0)
+	b = append(b, format...)
+	for _, a := range args {
+		b = append(b, 0)
+		switch v := a.(type) {
+		case uint64:
+			b = binary.LittleEndian.AppendUint64(b, v)
+		case []uint64:
+			b = binary.LittleEndian.AppendUint64(b, uint64(len(v)))
+			for _, x := range v {
+				b = binary.LittleEndian.AppendUint64(b, x)
+			}
+		case string:
+			b = append(b, v...)
+		default:
+			b = fmt.Append(b, v)
+		}
+	}
+	b = append(b, '\n')
+	e.hash.Write(b)
+	e.hashBuf = b
 }
 
 // crashPoint is where the process may crash: every decision and every disk
