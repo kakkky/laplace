@@ -36,6 +36,11 @@ func TestE2EFindsLostUpdate(t *testing.T) {
 			t.Fatalf("replaying seed %d did not reproduce the failure (exit %d):\n%s", seed, code2, out2)
 		}
 	}
+	// The timeline shows where the goroutines were switched: n++ is line 15.
+	out3, _ := laplace(t, "counter", "-seed", strconv.FormatUint(seed, 10), "-v")
+	if !strings.Contains(out3, "yields at a memory access in e2e/counter.TestLostUpdate.func1 (counter_test.go:15)") {
+		t.Errorf("the timeline does not show where goroutines yield:\n%s", out3)
+	}
 }
 
 func TestE2ESyncOnlyMissesLostUpdate(t *testing.T) {

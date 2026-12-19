@@ -26,9 +26,13 @@ func laplace_config(key uint32) uint64
 //go:wasmimport laplace stopping
 func laplace_stopping() uint32
 
+//go:wasmimport laplace where
+func laplace_where(fn unsafe.Pointer, fnLen uint32, file unsafe.Pointer, fileLen uint32, line uint32)
+
 const (
 	laplaceConfPreempt  = 1 // 0: sync, 1: call, 2: access
 	laplaceConfCallRate = 2 // a function call yields with probability 1/n
+	laplaceConfTrace    = 3 // 1: report where goroutines yield
 )
 
 const (
@@ -41,6 +45,7 @@ var (
 	laplaceReady    bool
 	laplacePreempt  uint64
 	laplaceCallRate uint32
+	laplaceTrace    bool
 	laplaceAllocs   int32 = -1
 )
 
@@ -53,6 +58,19 @@ func laplaceInit() {
 	laplaceReady = true
 	laplacePreempt = laplace_config(laplaceConfPreempt)
 	laplaceCallRate = uint32(laplace_config(laplaceConfCallRate))
+	laplaceTrace = laplace_config(laplaceConfTrace) != 0
+}
+
+// laplaceWhere tells the host, for its trace, the source of pc, the return
+// address of a call in user code.
+func laplaceWhere(pc uintptr) {
+	f := findfunc(pc)
+	if !f.valid() {
+		return
+	}
+	name := funcname(f)
+	file, line := funcline(f, pc-1)
+	laplace_where(unsafe.Pointer(unsafe.StringData(name)), uint32(len(name)), unsafe.Pointer(unsafe.StringData(file)), uint32(len(file)), uint32(line))
 }
 
 var laplaceGoids [256]uint64
@@ -172,6 +190,9 @@ func laplaceAccess(addr, size, pc uintptr, write bool) {
 			laplaceStopRun()
 		default:
 			yield = true
+			if laplaceTrace {
+				laplaceWhere(pc)
+			}
 		}
 	})
 	if yield {

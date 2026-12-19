@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"hash/fnv"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -198,6 +199,13 @@ var errCrash = errors.New("laplace: injected crash")
 func (e *execution) event(kind, text string) {
 	if e.sim.cfg.Trace {
 		e.events = append(e.events, Event{Time: e.clock.elapsed(), Kind: kind, Text: text})
+	}
+}
+
+// where adds the source of the decision just traced to its event.
+func (e *execution) where(fn, file string, line int) {
+	if n := len(e.events); n > 0 {
+		e.events[n-1].Text += fmt.Sprintf(" in %s (%s:%d)", fn, filepath.Base(file), line)
 	}
 }
 

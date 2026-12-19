@@ -12,6 +12,7 @@ import (
 const (
 	confPreempt  = 1
 	confCallRate = 2
+	confTrace    = 3
 )
 
 // callRate is the 1/n chance that a function call in call mode becomes an
@@ -43,6 +44,10 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 			return uint64(sim.cfg.Preempt)
 		case confCallRate:
 			return callRate
+		case confTrace:
+			if sim.cfg.Trace {
+				return 1
+			}
 		}
 		return 0
 	})
@@ -104,6 +109,11 @@ func (sim *Simulator) instantiateABI(ctx context.Context) error {
 			e.decide("preempt", "g%d preempted", goid)
 		}
 		stack[0] = api.EncodeI32(int32(1 + e.yield.intn(2*allocMean)))
+	})
+
+	// where reports the source of the last yield, for the trace.
+	fn("where", func(ctx context.Context, m api.Module, fp, fl, sp, sl, line uint32) {
+		executionFrom(ctx).where(readString(m, fp, fl), readString(m, sp, sl), int(line))
 	})
 
 	fn("net_decide", func(ctx context.Context, m api.Module, ev int32, sp, sl, dp, dl uint32, n int32) int64 {
