@@ -42,3 +42,54 @@ func TestListPackages(t *testing.T) {
 		})
 	}
 }
+
+func TestWasip1IncompatiblePackages(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"cg/cg.go": {
+			`package cg`,
+			`// #include <stdlib.h>`,
+			`import "C"`,
+			`func Abs(x int) int { return int(C.abs(C.int(x))) }`,
+		},
+		"cg/cg_test.go": {
+			`package cg`,
+			`import "testing"`,
+			`func TestAbs(t *testing.T) { Abs(-1) }`,
+		},
+		"native/native.go": {
+			`//go:build !wasip1`,
+			`package native`,
+			`func F() {}`,
+		},
+		"usesnative/usesnative_test.go": {
+			`package usesnative`,
+			`import (`,
+			`	"testing"`,
+			`	"m/native"`,
+			`)`,
+			`func TestF(t *testing.T) { native.F() }`,
+		},
+		"plain/plain_test.go": {
+			`package plain`,
+			`import "testing"`,
+			`func TestP(t *testing.T) {}`,
+		},
+	})
+	tc, err := New(workDir)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		importPath string
+		want       []Wasip1IncompatiblePackage
+	}{
+		{importPath: "m/cg", want: []Wasip1IncompatiblePackage{{ImportPath: "m/cg", CgoFiles: []string{"cg.go"}}}},
+		{importPath: "m/usesnative", want: []Wasip1IncompatiblePackage{{ImportPath: "m/native", OtherFiles: []string{"native.go"}}}},
+		{importPath: "m/plain", want: nil},
+	} {
+		t.Run(tt.importPath, func(t *testing.T) {
+			incompatibles, err := tc.Wasip1IncompatiblePackages(tt.importPath)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, incompatibles)
+		})
+	}
+}

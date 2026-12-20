@@ -65,6 +65,17 @@ func TestRunTest(t *testing.T) {
 			`	t.Logf("%q", b)`,
 			`}`,
 		},
+		"h/h.go": {
+			`package h`,
+			`// #include <stdlib.h>`,
+			`import "C"`,
+			`func Abs(x int) int { return int(C.abs(C.int(x))) }`,
+		},
+		"h/h_test.go": {
+			`package h`,
+			`import "testing"`,
+			`func TestAbs(t *testing.T) { Abs(-1) }`,
+		},
 		"d/d_test.go": {
 			`package d`,
 			`func {`,
@@ -169,6 +180,7 @@ func TestRunTest(t *testing.T) {
 				"f/f_test.go:3:28: undefined: undefinedThing",
 				"FAIL\tm/f [build failed]",
 				"ok  \tm/g\tX.XXXs",
+				"skip\tm/h\tdoes not build for wasip1: m/h uses cgo",
 				"FAIL",
 			},
 		},

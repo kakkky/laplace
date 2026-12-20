@@ -108,6 +108,12 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 	start := time.Now()
 	wasm, err := tc.BuildPackageTest(pkg.ImportPath)
 	if err != nil {
+		// A package that cannot build because of code that wasip1 lacks is
+		// skipped rather than failed.
+		if reason := wasip1SkipReason(tc, pkg); reason != "" {
+			fmt.Fprintf(w, "skip\t%s\t%s\n", pkg.ImportPath, reason)
+			return true
+		}
 		fmt.Fprintln(w, err)
 		switch {
 		case errors.Is(err, toolchain.ErrSetupFailed):
@@ -137,6 +143,24 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 	default:
 		return runPackageTest(ctx, sim, pkg, flags, start, w)
 	}
+}
+
+// wasip1SkipReason returns why the tests of pkg cannot run on wasip1, or "" if
+// they can or the reason is unknown.
+func wasip1SkipReason(tc *toolchain.Toolchain, pkg toolchain.Package) string {
+	incompatibles, err := tc.Wasip1IncompatiblePackages(pkg.ImportPath)
+	if err != nil || len(incompatibles) == 0 {
+		return ""
+	}
+	b := incompatibles[0]
+	reason := fmt.Sprintf("%s has files not built for wasip1 (%s)", b.ImportPath, strings.Join(b.OtherFiles, ", "))
+	if len(b.CgoFiles) > 0 {
+		reason = b.ImportPath + " uses cgo"
+	}
+	if len(incompatibles) > 1 {
+		reason += fmt.Sprintf(" (and %d more packages)", len(incompatibles)-1)
+	}
+	return "does not build for wasip1: " + reason
 }
 
 // listPackageTest writes to w the names of the tests that match -list, as go
