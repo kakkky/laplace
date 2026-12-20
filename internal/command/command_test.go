@@ -20,6 +20,7 @@ func TestRun(t *testing.T) {
 		{name: "version", args: []string{"version"}, wantExitCode: exitSuccess, wantStdout: "laplace "},
 		{name: "help", args: []string{"help"}, wantExitCode: exitSuccess, wantStdout: "Usage:"},
 		{name: "-h", args: []string{"-h"}, wantExitCode: exitSuccess, wantStdout: "Usage:"},
+		{name: "help test", args: []string{"help", "test"}, wantExitCode: exitSuccess, wantStdout: "usage: laplace test"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

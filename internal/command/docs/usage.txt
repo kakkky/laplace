@@ -2,4 +2,7 @@ laplace runs Go tests under deterministic simulation.
 
 Usage:
 
-	laplace version   print the version
+	laplace test [packages] [flags]   run the tests of the packages
+	laplace version                   print the version
+
+Run "laplace help test" for the flags of laplace test.

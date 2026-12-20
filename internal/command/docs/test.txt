@@ -1,0 +1,22 @@
+usage: laplace test [packages] [flags]
+
+Test runs the tests of the packages on wazero, like go test. Each top-level
+test runs alone in its own run of the test binary.
+
+Flags:
+
+	-list regexp
+	    List tests, examples, or fuzz tests matching the regular expression.
+	    No tests, examples, or fuzz tests will be run. This will only list
+	    top-level tests. No subtests will be shown.
+
+	-run regexp
+	    Run only those tests, examples, and fuzz tests matching the regular
+	    expression. For tests, the regular expression is split by unbracketed
+	    slash (/) characters into a sequence of regular expressions, and each
+	    part of a test's identifier must match the corresponding element in
+	    the sequence, if any.
+
+	-v
+	    Verbose output: log all tests as they are run. Also print all
+	    text from Log and Logf calls even if the test succeeds.

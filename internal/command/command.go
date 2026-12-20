@@ -23,6 +23,8 @@ func Run(args []string, stdout, stderr io.Writer) (exitCode int) {
 	switch {
 	case err == nil:
 		return exitSuccess
+	case errors.Is(err, ErrTestsFailed):
+		return exitFailure
 	case errors.Is(err, ErrInvalidUsage):
 		fmt.Fprintf(stderr, "laplace: %v\n", err)
 		return exitInvalidUsage
@@ -37,10 +39,12 @@ func run(args []string, stdout io.Writer) error {
 		return ErrInvalidUsage.With("no command given\n\n" + usage)
 	}
 	switch args[0] {
+	case "test":
+		return runTest(args[1:], ".", stdout)
 	case "version":
 		return runVersion(stdout)
 	case "help", "-h", "-help", "--help":
-		return runHelp(stdout)
+		return runHelp(stdout, args[1:])
 	}
 	return ErrInvalidUsage.With(fmt.Sprintf("unknown command %q\n\n%s", args[0], usage))
 }
@@ -65,7 +69,16 @@ func runVersion(w io.Writer) error {
 	return nil
 }
 
-func runHelp(w io.Writer) error {
-	fmt.Fprintln(w, usage)
+func runHelp(w io.Writer, args []string) error {
+	var topic string
+	if len(args) > 0 {
+		topic = args[0]
+	}
+	switch topic {
+	case "test":
+		fmt.Fprintln(w, testUsage)
+	default:
+		fmt.Fprintln(w, usage)
+	}
 	return nil
 }
