@@ -14,7 +14,7 @@ func TestBuildPackageTest(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		files    map[string][]string
-		wantErr  string
+		wantErr  error
 		wantWasm bool
 	}{
 		{
@@ -43,7 +43,28 @@ func TestBuildPackageTest(t *testing.T) {
 					`func TestAbs(t *testing.T) { Abs(-1) }`,
 				},
 			},
-			wantErr: "undefined: Abs",
+			wantErr: ErrBuildFailed,
+		},
+		{
+			name: "type error",
+			files: map[string][]string{
+				"a_test.go": {
+					`package m`,
+					`import "testing"`,
+					`func TestA(t *testing.T) { undefinedThing() }`,
+				},
+			},
+			wantErr: ErrBuildFailed,
+		},
+		{
+			name: "syntax error",
+			files: map[string][]string{
+				"a_test.go": {
+					`package m`,
+					`func {`,
+				},
+			},
+			wantErr: ErrSetupFailed,
 		},
 		{
 			name: "no tests",
@@ -58,12 +79,7 @@ func TestBuildPackageTest(t *testing.T) {
 			require.NoError(t, err)
 
 			wasm, err := tc.BuildPackageTest("m")
-			if tt.wantErr != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
+			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantWasm {
 				assert.True(t, bytes.HasPrefix(wasm, []byte("\x00asm")), "not a wasm module")
 			} else {
