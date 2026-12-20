@@ -10,17 +10,13 @@ import (
 type Package struct {
 	ImportPath string
 	Dir        string // the package directory; empty if the package was not found
-	Error      *PackageError
-}
-
-// PackageError is why go list could not load a package.
-type PackageError struct {
-	Err string
 }
 
 // ListPackages lists the packages that match patterns, as built for wasip1.
+// Packages that cannot be loaded are listed too (-e); the go command reports
+// why when they are built.
 func (t *Toolchain) ListPackages(patterns []string) ([]Package, error) {
-	cmd := t.wasip1GoCmd(append([]string{"list", "-e", "-json=ImportPath,Dir,Error"}, patterns...)...)
+	cmd := t.wasip1GoCmd(append([]string{"list", "-e", "-json=ImportPath,Dir"}, patterns...)...)
 	out, err := cmdOutput(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)

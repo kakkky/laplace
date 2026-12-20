@@ -106,10 +106,6 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 // results of running them otherwise. It reports whether everything passed.
 func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolchain.Package, flags testFlags, cacheDir string, w io.Writer) bool {
 	start := time.Now()
-	if pkg.Error != nil {
-		fmt.Fprintln(w, pkg.Error.Err)
-		return packageTestFailed(w, pkg, time.Time{}, " [setup failed]")
-	}
 	wasm, err := tc.BuildPackageTest(pkg.ImportPath)
 	if err != nil {
 		fmt.Fprintln(w, err)

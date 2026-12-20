@@ -32,10 +32,7 @@ func TestListPackages(t *testing.T) {
 		{
 			name:     "missing dir",
 			patterns: []string{"./nothing"},
-			want: []Package{{
-				ImportPath: "./nothing",
-				Error:      &PackageError{Err: "stat " + filepath.Join(workDir, "nothing") + ": directory not found"},
-			}},
+			want:     []Package{{ImportPath: "./nothing"}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
