@@ -76,6 +76,10 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 	fs.BoolVar(&flags.verbose, "v", false, "")
 
 	usageError := func(err error) error {
+		if errors.Is(err, flag.ErrHelp) {
+			// For -h and -help, print only the usage, as go test -h does.
+			return ErrInvalidUsage.With(testUsage)
+		}
 		return ErrInvalidUsage.With(fmt.Sprintf("test: %v\n\n%s", err, testUsage))
 	}
 	if err := fs.Parse(args); err != nil {

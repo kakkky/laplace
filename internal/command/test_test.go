@@ -184,6 +184,11 @@ func TestRunTest(t *testing.T) {
 			},
 		},
 		{
+			name:    "help",
+			args:    []string{"-h"},
+			wantErr: ErrInvalidUsage,
+		},
+		{
 			name:    "bad flag before packages",
 			args:    []string{"-bogus", "./a"},
 			wantErr: ErrInvalidUsage,
