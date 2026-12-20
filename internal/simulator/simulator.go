@@ -63,15 +63,38 @@ func New(ctx context.Context, wasm []byte, cacheDir string) (*Simulator, error) 
 	return s, nil
 }
 
-// Run runs the test binary once with args (without the program name). It
-// returns an error if the binary stopped (trapped) before exiting with a code;
-// the Result then holds the output up to that point.
-func (s *Simulator) Run(ctx context.Context, args []string) (Result, error) {
+// TestFlags are the flags passed to the test binary (the testing package).
+// Empty ones are not passed.
+type TestFlags struct {
+	Run     string // -test.run: regexp of the tests to run
+	List    string // -test.list: regexp of the tests to list without running
+	Verbose bool   // -test.v
+}
+
+// args returns f as arguments of the test binary, without the program name.
+func (f TestFlags) args() []string {
+	var args []string
+	if f.Run != "" {
+		args = append(args, "-test.run="+f.Run)
+	}
+	if f.List != "" {
+		args = append(args, "-test.list="+f.List)
+	}
+	if f.Verbose {
+		args = append(args, "-test.v")
+	}
+	return args
+}
+
+// Run runs the test binary once with flags. It returns an error if the binary
+// stopped (trapped) before exiting with a code; the Result then holds the
+// output up to that point.
+func (s *Simulator) Run(ctx context.Context, flags TestFlags) (Result, error) {
 	var out bytes.Buffer
 	cfg := wazero.NewModuleConfig().
 		// A named module can be instantiated only once at a time in a runtime.
 		WithName("").
-		WithArgs(append([]string{"test.wasm"}, args...)...).
+		WithArgs(append([]string{"test.wasm"}, flags.args()...)...).
 		WithStdout(&out).
 		WithStderr(&out)
 	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)

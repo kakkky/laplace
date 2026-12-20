@@ -16,7 +16,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		testDecl   string
-		args       []string
+		flags      TestFlags
 		wantStatus Status
 		wantOutput []string
 	}{
@@ -41,7 +41,7 @@ func TestRun(t *testing.T) {
 		{
 			name:       "args",
 			testDecl:   "func TestA(t *testing.T) {}",
-			args:       []string{"-test.v"},
+			flags:      TestFlags{Verbose: true},
 			wantStatus: StatusPassed,
 			wantOutput: []string{"=== RUN   TestA", "--- PASS: TestA", "PASS"},
 		},
@@ -52,7 +52,7 @@ func TestRun(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
 
-			res, err := sim.Run(ctx, tt.args)
+			res, err := sim.Run(ctx, tt.flags)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, res.Status)
 			for _, want := range tt.wantOutput {
@@ -91,7 +91,7 @@ func TestRun_WithCache(t *testing.T) {
 			for range 2 {
 				sim, err := New(ctx, wasm, cacheDir)
 				require.NoError(t, err)
-				res, err := sim.Run(ctx, nil)
+				res, err := sim.Run(ctx, TestFlags{})
 				require.NoError(t, err)
 				require.NoError(t, sim.Close(ctx))
 
