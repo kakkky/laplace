@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kakkky/laplace/internal/testhelper"
+	"github.com/kakkky/laplace/internal/pkg/testhelper"
 )
 
 func TestListPackages(t *testing.T) {
