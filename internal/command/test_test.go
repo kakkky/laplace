@@ -48,6 +48,23 @@ func TestRunTest(t *testing.T) {
 			`import "testing"`,
 			`func TestF(t *testing.T) { undefinedThing() }`,
 		},
+		"g/testdata/x.txt": {
+			`hello`,
+		},
+		"g/g_test.go": {
+			`package g`,
+			`import (`,
+			`	"os"`,
+			`	"testing"`,
+			`)`,
+			`func TestG(t *testing.T) {`,
+			`	b, err := os.ReadFile("testdata/x.txt")`,
+			`	if err != nil {`,
+			`		t.Fatal(err)`,
+			`	}`,
+			`	t.Logf("%q", b)`,
+			`}`,
+		},
 		"d/d_test.go": {
 			`package d`,
 			`func {`,
@@ -151,7 +168,19 @@ func TestRunTest(t *testing.T) {
 				"# m/f [m/f.test]",
 				"f/f_test.go:3:28: undefined: undefinedThing",
 				"FAIL\tm/f [build failed]",
+				"ok  \tm/g\tX.XXXs",
 				"FAIL",
+			},
+		},
+		{
+			name: "read testdata",
+			args: []string{"-v", "./g"},
+			wantOutput: []string{
+				"=== RUN   TestG",
+				"    g_test.go:11: \"hello\\n\"",
+				"--- PASS: TestG (X.XXXs)",
+				"PASS",
+				"ok  \tm/g\tX.XXXs",
 			},
 		},
 		{

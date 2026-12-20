@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"strings"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -16,8 +18,19 @@ import (
 type Simulator struct {
 	runtime        wazero.Runtime
 	compiledModule wazero.CompiledModule
-	// cache holds compiled modules when New is given a cacheDir; nil otherwise.
-	cache wazero.CompilationCache
+	// cache holds compiled modules when New is given a CacheDir; nil otherwise.
+	cache   wazero.CompilationCache
+	workDir string
+}
+
+// Config configures a Simulator.
+type Config struct {
+	// CacheDir, if not empty, stores the compiled module, which is reused the
+	// next time the same wasm is compiled.
+	CacheDir string
+	// WorkDir is the working directory of the test binary: the package
+	// directory, as in go test.
+	WorkDir string
 }
 
 // Result is the outcome of one run of the test binary.
@@ -36,13 +49,12 @@ const (
 	StatusAborted               // any other: the tests did not run to the end, as on a panic
 )
 
-// New compiles the test binary wasm. If cacheDir is not empty, the compiled
-// module is stored there and reused the next time the same wasm is compiled.
-func New(ctx context.Context, wasm []byte, cacheDir string) (*Simulator, error) {
-	s := &Simulator{}
+// New compiles the test binary wasm as cfg says.
+func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
+	s := &Simulator{workDir: cfg.WorkDir}
 	runtimeConfig := wazero.NewRuntimeConfig()
-	if cacheDir != "" {
-		cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
+	if cfg.CacheDir != "" {
+		cache, err := wazero.NewCompilationCacheWithDir(cfg.CacheDir)
 		if err != nil {
 			return nil, err
 		}
@@ -96,7 +108,22 @@ func (s *Simulator) Run(ctx context.Context, flags TestFlags) (Result, error) {
 		WithName("").
 		WithArgs(append([]string{"test.wasm"}, flags.args()...)...).
 		WithStdout(&out).
-		WithStderr(&out)
+		WithStderr(&out).
+		// Like Go's misc/wasm/go_wasip1_wasm_exec, expose the host file system
+		// and environment as they are. Go on wasip1 takes PWD as its working
+		// directory, so PWD alone is set to workDir.
+		WithFSConfig(wazero.NewFSConfig().WithDirMount("/", "/"))
+	env := os.Environ()
+	if s.workDir != "" {
+		// WithEnv overwrites a key given again, so PWD becomes workDir whether
+		// or not the host has one.
+		env = append(env, "PWD="+s.workDir)
+	}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			cfg = cfg.WithEnv(k, v)
+		}
+	}
 	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)
 	if instance != nil {
 		instance.Close(ctx)

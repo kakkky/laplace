@@ -17,16 +17,18 @@ func TestListPackages(t *testing.T) {
 	})
 	tc, err := New(workDir)
 	require.NoError(t, err)
+	pkgA := Package{ImportPath: "m/a", Dir: filepath.Join(workDir, "a")}
+	pkgB := Package{ImportPath: "m/b", Dir: filepath.Join(workDir, "b")}
 
 	for _, tt := range []struct {
 		name     string
 		patterns []string
 		want     []Package
 	}{
-		{name: "all", patterns: []string{"./..."}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
-		{name: "one dir", patterns: []string{"./a"}, want: []Package{{ImportPath: "m/a"}}},
-		{name: "two dirs", patterns: []string{"./a", "./b"}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
-		{name: "import path", patterns: []string{"m/..."}, want: []Package{{ImportPath: "m/a"}, {ImportPath: "m/b"}}},
+		{name: "all", patterns: []string{"./..."}, want: []Package{pkgA, pkgB}},
+		{name: "one dir", patterns: []string{"./a"}, want: []Package{pkgA}},
+		{name: "two dirs", patterns: []string{"./a", "./b"}, want: []Package{pkgA, pkgB}},
+		{name: "import path", patterns: []string{"m/..."}, want: []Package{pkgA, pkgB}},
 		{
 			name:     "missing dir",
 			patterns: []string{"./nothing"},

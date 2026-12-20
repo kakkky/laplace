@@ -124,7 +124,7 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 		fmt.Fprintf(w, "?   \t%s\t[no test files]\n", pkg.ImportPath)
 		return true
 	}
-	sim, err := simulator.New(ctx, wasm, cacheDir)
+	sim, err := simulator.New(ctx, wasm, simulator.Config{CacheDir: cacheDir, WorkDir: pkg.Dir})
 	if err != nil {
 		fmt.Fprintln(w, err)
 		return packageTestFailed(w, pkg, time.Time{}, " [setup failed]")

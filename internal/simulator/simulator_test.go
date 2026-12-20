@@ -17,6 +17,7 @@ func TestRun(t *testing.T) {
 		name       string
 		testDecl   string
 		flags      TestFlags
+		env        map[string]string // environment variables set in the host process
 		wantStatus Status
 		wantOutput []string
 	}{
@@ -25,6 +26,21 @@ func TestRun(t *testing.T) {
 			testDecl:   "func TestA(t *testing.T) {}",
 			wantStatus: StatusPassed,
 			wantOutput: []string{"PASS"},
+		},
+		{
+			name:       "work dir",
+			testDecl:   `func TestA(t *testing.T) { b, _ := os.ReadFile("go.mod"); t.Log(string(b)) }`,
+			flags:      TestFlags{Verbose: true},
+			wantStatus: StatusPassed,
+			wantOutput: []string{"module m"},
+		},
+		{
+			name:       "env",
+			testDecl:   `func TestA(t *testing.T) { t.Log(os.Getenv("LAPLACE_TEST_ENV")) }`,
+			flags:      TestFlags{Verbose: true},
+			env:        map[string]string{"LAPLACE_TEST_ENV": "from host"},
+			wantStatus: StatusPassed,
+			wantOutput: []string{"from host"},
 		},
 		{
 			name:       "fail",
@@ -47,8 +63,12 @@ func TestRun(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
 			ctx := context.Background()
-			sim, err := New(ctx, buildTestWasm(t, tt.testDecl), "")
+			wasm, workDir := buildTestWasm(t, tt.testDecl)
+			sim, err := New(ctx, wasm, Config{WorkDir: workDir})
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
 
@@ -86,10 +106,10 @@ func TestRun_WithCache(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			wasm := buildTestWasm(t, tt.testDecl)
+			wasm, _ := buildTestWasm(t, tt.testDecl)
 			cacheDir := t.TempDir()
 			for range 2 {
-				sim, err := New(ctx, wasm, cacheDir)
+				sim, err := New(ctx, wasm, Config{CacheDir: cacheDir})
 				require.NoError(t, err)
 				res, err := sim.Run(ctx, TestFlags{})
 				require.NoError(t, err)
@@ -109,18 +129,22 @@ func TestRun_WithCache(t *testing.T) {
 
 // buildTestWasm builds for wasip1 the tests of a package with the single test
 // function declaration testDecl.
-func buildTestWasm(t *testing.T, testDecl string) []byte {
+func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) {
 	t.Helper()
-	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+	workDir = testhelper.SetupTempModule(t, "m", map[string][]string{
 		"m_test.go": {
 			`package m`,
-			`import "testing"`,
+			`import (`,
+			`	"os"`,
+			`	"testing"`,
+			`)`,
+			`var _ = os.Getenv // so that it compiles if testDecl does not use os`,
 			testDecl,
 		},
 	})
 	tc, err := toolchain.New(workDir)
 	require.NoError(t, err)
-	wasm, err := tc.BuildPackageTest("m")
+	wasm, err = tc.BuildPackageTest("m")
 	require.NoError(t, err)
-	return wasm
+	return wasm, workDir
 }
