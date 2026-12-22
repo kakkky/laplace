@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -57,9 +58,14 @@ func (t *Toolchain) Wasip1IncompatiblePackages(importPath string) ([]Wasip1Incom
 	if err != nil {
 		return nil, err
 	}
+	// Index the files built for wasip1 by import path.
+	wasip1Files := map[string][]string{}
+	for _, p := range wasip1 {
+		wasip1Files[p.ImportPath] = p.GoFiles
+	}
 	var incompatibles []Wasip1IncompatiblePackage
 	for _, h := range host {
-		built := wasip1[h.ImportPath].GoFiles
+		built := wasip1Files[h.ImportPath]
 		b := Wasip1IncompatiblePackage{ImportPath: h.ImportPath}
 		for _, f := range h.CgoFiles {
 			if !slices.Contains(built, f) {
@@ -87,11 +93,11 @@ type depPackage struct {
 	CgoFiles   []string
 }
 
-// listDeps lists the dependencies of the tests of importPath with the go
-// command that newCmd makes. It leaves out the standard library and the main
-// package that go test generates (.test), and keys a package recompiled for
-// the tests ("p [p.test]") by p.
-func listDeps(newCmd func(...string) *exec.Cmd, importPath string) (map[string]depPackage, error) {
+// listDeps lists the dependencies of the tests of importPath, sorted by import
+// path, with the go command that newCmd makes. It leaves out the standard
+// library and the main package that go test generates (.test), and lists a
+// package recompiled for the tests ("p [p.test]") as p, in place of p.
+func listDeps(newCmd func(...string) *exec.Cmd, importPath string) ([]depPackage, error) {
 	out, err := cmdOutput(newCmd("list", "-e", "-deps", "-test", "-json=ImportPath,Standard,GoFiles,CgoFiles", importPath))
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
@@ -109,10 +115,14 @@ func listDeps(newCmd func(...string) *exec.Cmd, importPath string) (map[string]d
 		}
 		// A package recompiled for the tests has the files of p plus the test
 		// files, so prefer it.
-		if strings.Contains(p.ImportPath, " ") || deps[path].ImportPath == "" {
+		_, seen := deps[path]
+		if !seen || strings.Contains(p.ImportPath, " ") {
 			p.ImportPath = path
 			deps[path] = p
 		}
 	}
-	return deps, nil
+	// Map iteration order varies from run to run, so sort by import path.
+	return slices.SortedFunc(maps.Values(deps), func(a, b depPackage) int {
+		return strings.Compare(a.ImportPath, b.ImportPath)
+	}), nil
 }
