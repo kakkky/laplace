@@ -101,6 +101,9 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 
 // --- Per package ---
 
+// defaultSeed is the seed of every run until -seed and -count choose seeds.
+const defaultSeed uint64 = 0
+
 // handleTestPackage builds the tests of pkg and loads them into a simulator,
 // then writes to w, as go test does, the list of the tests with -list or the
 // results of running them otherwise. It reports whether everything passed.
@@ -166,7 +169,7 @@ func wasip1SkipReason(tc *toolchain.Toolchain, pkg toolchain.Package) string {
 // listPackageTest writes to w the names of the tests that match -list, as go
 // test does.
 func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, flags testFlags, start time.Time, w io.Writer) bool {
-	res, err := sim.Run(ctx, simulator.TestFlags{List: flags.list})
+	res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, List: flags.list})
 	w.Write(res.Output)
 	switch {
 	case err != nil:
@@ -197,7 +200,7 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 
 	passed := true
 	for _, test := range tests {
-		res, err := sim.Run(ctx, simulator.TestFlags{Run: test.runPattern(), Verbose: flags.verbose})
+		res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, Run: test.runPattern(), Verbose: flags.verbose})
 		// A test binary that runs to the end prints PASS or FAIL as its last
 		// line. Running the tests one at a time would repeat it, so it is
 		// dropped and printed once at the end of the package, as in go test.
@@ -289,7 +292,7 @@ func listTests(ctx context.Context, sim *simulator.Simulator, run string) ([]tes
 		specs = append(specs, runSpec{topLevelRe: re, sub: strings.Join(levels[1:], "/")})
 	}
 
-	res, err := sim.Run(ctx, simulator.TestFlags{List: "."})
+	res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, List: "."})
 	if err != nil {
 		return nil, fmt.Errorf("listing tests: %w\n%s", err, res.Output)
 	}

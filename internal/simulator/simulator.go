@@ -2,7 +2,6 @@
 package simulator
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -75,60 +74,32 @@ func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
 	return s, nil
 }
 
-// TestFlags are the flags passed to the test binary (the testing package).
-// Empty ones are not passed.
-type TestFlags struct {
+// RunOptions configures one run of the test binary. The zero value runs all the
+// tests with seed 0. Run, List and Verbose are passed to the test binary as
+// flags of the testing package; empty ones are not passed.
+type RunOptions struct {
+	// Seed decides the randomness the test binary reads: runs with the same
+	// options behave the same.
+	Seed    uint64
 	Run     string // -test.run: regexp of the tests to run
 	List    string // -test.list: regexp of the tests to list without running
 	Verbose bool   // -test.v
 }
 
-// args returns f as arguments of the test binary, without the program name.
-func (f TestFlags) args() []string {
-	var args []string
-	if f.Run != "" {
-		args = append(args, "-test.run="+f.Run)
-	}
-	if f.List != "" {
-		args = append(args, "-test.list="+f.List)
-	}
-	if f.Verbose {
-		args = append(args, "-test.v")
-	}
-	return args
-}
-
-// Run runs the test binary once with flags. It returns an error if the binary
+// Run runs the test binary once as opts says. It returns an error if the binary
 // stopped (trapped) before exiting with a code; the Result then holds the
 // output up to that point.
-func (s *Simulator) Run(ctx context.Context, flags TestFlags) (Result, error) {
-	var out bytes.Buffer
-	cfg := wazero.NewModuleConfig().
-		// A named module can be instantiated only once at a time in a runtime.
-		WithName("").
-		WithArgs(append([]string{"test.wasm"}, flags.args()...)...).
-		WithStdout(&out).
-		WithStderr(&out).
-		// Like Go's misc/wasm/go_wasip1_wasm_exec, expose the host file system
-		// and environment as they are. Go on wasip1 takes PWD as its working
-		// directory, so PWD alone is set to workDir.
-		WithFSConfig(wazero.NewFSConfig().WithDirMount("/", "/"))
-	env := os.Environ()
-	if s.workDir != "" {
-		// WithEnv overwrites a key given again, so PWD becomes workDir whether
-		// or not the host has one.
-		env = append(env, "PWD="+s.workDir)
-	}
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			cfg = cfg.WithEnv(k, v)
-		}
-	}
+func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
+	w := newSimulatedWorld(opts.Seed)
+	cfg := s.moduleConfig(opts).
+		WithStdout(&w.out).
+		WithStderr(&w.out).
+		WithRandSource(w.randSource())
 	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)
 	if instance != nil {
 		instance.Close(ctx)
 	}
-	res := Result{Output: out.Bytes()}
+	res := Result{Output: w.out.Bytes()}
 	var exitErr *sys.ExitError
 	switch {
 	case errors.As(err, &exitErr):
@@ -156,4 +127,39 @@ func (s *Simulator) Close(ctx context.Context) error {
 		err = errors.Join(err, s.cache.Close(ctx))
 	}
 	return err
+}
+
+// moduleConfig returns the configuration of a run of the test binary as opts
+// says, except for the parts that depend on the seed.
+func (s *Simulator) moduleConfig(opts RunOptions) wazero.ModuleConfig {
+	args := []string{"test.wasm"}
+	if opts.Run != "" {
+		args = append(args, "-test.run="+opts.Run)
+	}
+	if opts.List != "" {
+		args = append(args, "-test.list="+opts.List)
+	}
+	if opts.Verbose {
+		args = append(args, "-test.v")
+	}
+	cfg := wazero.NewModuleConfig().
+		// A named module can be instantiated only once at a time in a runtime.
+		WithName("").
+		WithArgs(args...).
+		// Like Go's misc/wasm/go_wasip1_wasm_exec, expose the host file system
+		// and environment as they are. Go on wasip1 takes PWD as its working
+		// directory, so PWD alone is set to workDir.
+		WithFSConfig(wazero.NewFSConfig().WithDirMount("/", "/"))
+	env := os.Environ()
+	if s.workDir != "" {
+		// WithEnv overwrites a key given again, so PWD becomes workDir whether
+		// or not the host has one.
+		env = append(env, "PWD="+s.workDir)
+	}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			cfg = cfg.WithEnv(k, v)
+		}
+	}
+	return cfg
 }
