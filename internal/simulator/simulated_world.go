@@ -9,14 +9,14 @@ import (
 // one seed. It answers the guest's requests (such as for randomness) as the
 // seed decides.
 type simulatedWorld struct {
-	// guestRand answers the guest's random_get with bytes the seed decides.
+	// rand answers the guest's random_get with bytes the seed decides.
 	// The Go runtime seeds the order of map iteration and the choices of select
 	// with them, so the seed decides those too.
-	guestRand *rand.ChaCha8
+	rand *rand.ChaCha8
 	// out is stdout and stderr interleaved in the order they were written.
 	out bytes.Buffer
 }
 
 func newSimulatedWorld(seed uint64) *simulatedWorld {
-	return &simulatedWorld{guestRand: newRand(seed, streamGuest)}
+	return &simulatedWorld{rand: newRand(seed, streamGuest)}
 }
