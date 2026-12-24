@@ -94,7 +94,7 @@ func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	cfg := s.moduleConfig(opts).
 		WithStdout(&w.out).
 		WithStderr(&w.out).
-		WithRandSource(w.randSource())
+		WithRandSource(w.guestRand)
 	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)
 	if instance != nil {
 		instance.Close(ctx)
