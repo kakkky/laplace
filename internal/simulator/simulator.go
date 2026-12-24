@@ -94,7 +94,11 @@ func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	cfg := s.moduleConfig(opts).
 		WithStdout(&w.out).
 		WithStderr(&w.out).
-		WithRandSource(w.rand)
+		WithRandSource(w.rand).
+		WithWalltime(w.clock.walltime, clockResolution).
+		WithNanotime(w.clock.nanotime, clockResolution).
+		WithNanosleep(w.clock.nanosleep).
+		WithOsyield(w.clock.osyield)
 	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)
 	if instance != nil {
 		instance.Close(ctx)

@@ -10,8 +10,8 @@ import (
 // the ChaCha8 seed along with the seed. With separate streams, drawing more or
 // fewer times for one use does not shift the streams of the others.
 const (
-	streamGuest uint64 = iota // the guest's random_get
-	// TODO: streamWallStart for the start of the wall clock
+	streamGuest      uint64 = iota // the guest's random_get
+	streamWallOffset               // the offset of the wall clock
 	// TODO: streamSched for choosing the goroutine to run next
 	// TODO: streamNet for network faults
 )
