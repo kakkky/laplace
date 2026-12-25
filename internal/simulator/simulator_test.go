@@ -3,7 +3,6 @@ package simulator
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -170,9 +169,10 @@ func TestRun_WithCache(t *testing.T) {
 	}
 }
 
-// TestRun_WithSeed checks, by the order of map iteration and time.Now, that
-// RunOptions.Seed decides the guest's randomness and clock: the same Seed gives
-// the same however many times it runs, and another Seed changes it.
+// TestRun_WithSeed checks by Result.Fingerprint that RunOptions.Seed decides the
+// run: the same Seed gives the same fingerprint however many times it runs, and
+// another Seed changes the guest's randomness (the order of map iteration) or
+// clock (time.Now), and so the fingerprint.
 func TestRun_WithSeed(t *testing.T) {
 	const (
 		mapOrderDecl = `func TestA(t *testing.T) {
@@ -181,43 +181,51 @@ func TestRun_WithSeed(t *testing.T) {
 				t.Log(k)
 			}
 		}`
-		nowDecl = `func TestA(t *testing.T) { t.Log(time.Now()) }`
+		nowDecl   = `func TestA(t *testing.T) { t.Log(time.Now()) }`
+		sleepDecl = `func TestA(t *testing.T) { time.Sleep(time.Second) }`
 	)
 	for _, tt := range []struct {
 		name     string
 		testDecl string
 		seed1    uint64
 		seed2    uint64
-		// assertLogs compares what TestA logged with seed1 and seed2.
-		assertLogs assert.ComparisonAssertionFunc
+		// assertFingerprint compares Result.Fingerprint with seed1 and seed2.
+		assertFingerprint assert.ComparisonAssertionFunc
 	}{
 		{
-			name:       "map order with the same seed",
-			testDecl:   mapOrderDecl,
-			seed1:      7,
-			seed2:      7,
-			assertLogs: assert.Equal,
+			name:              "map order with the same seed",
+			testDecl:          mapOrderDecl,
+			seed1:             7,
+			seed2:             7,
+			assertFingerprint: assert.Equal,
 		},
 		{
-			name:       "map order with different seeds",
-			testDecl:   mapOrderDecl,
-			seed1:      7,
-			seed2:      8,
-			assertLogs: assert.NotEqual,
+			name:              "map order with different seeds",
+			testDecl:          mapOrderDecl,
+			seed1:             7,
+			seed2:             8,
+			assertFingerprint: assert.NotEqual,
 		},
 		{
-			name:       "time with the same seed",
-			testDecl:   nowDecl,
-			seed1:      7,
-			seed2:      7,
-			assertLogs: assert.Equal,
+			name:              "time with the same seed",
+			testDecl:          nowDecl,
+			seed1:             7,
+			seed2:             7,
+			assertFingerprint: assert.Equal,
 		},
 		{
-			name:       "time with different seeds",
-			testDecl:   nowDecl,
-			seed1:      7,
-			seed2:      8,
-			assertLogs: assert.NotEqual,
+			name:              "time with different seeds",
+			testDecl:          nowDecl,
+			seed1:             7,
+			seed2:             8,
+			assertFingerprint: assert.NotEqual,
+		},
+		{
+			name:              "sleep with the same seed",
+			testDecl:          sleepDecl,
+			seed1:             7,
+			seed2:             7,
+			assertFingerprint: assert.Equal,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,25 +235,18 @@ func TestRun_WithSeed(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
 
-			// logs runs once with seed and returns the lines TestA logged.
-			logs := func(seed uint64) string {
+			// run runs once with seed, verbosely so that the t.Log lines are in the fingerprint.
+			run := func(seed uint64) Result {
 				res, err := sim.Run(ctx, RunOptions{Seed: seed, Verbose: true})
 				require.NoError(t, err)
 				require.Equal(t, StatusPassed, res.Status)
-				// Keep only the t.Log lines, not to compare the elapsed time in --- PASS: TestA (0.00s).
-				var logs []string
-				for line := range strings.Lines(string(res.Output)) {
-					if strings.Contains(line, "m_test.go") {
-						logs = append(logs, line)
-					}
-				}
-				require.NotEmpty(t, logs)
-				return strings.Join(logs, "")
+				return res
 			}
 
-			want := logs(tt.seed1)
+			want := run(tt.seed1)
 			for range 30 {
-				tt.assertLogs(t, want, logs(tt.seed2))
+				res := run(tt.seed2)
+				tt.assertFingerprint(t, want.Fingerprint, res.Fingerprint)
 			}
 		})
 	}

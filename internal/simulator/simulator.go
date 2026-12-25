@@ -37,6 +37,11 @@ type Result struct {
 	Status Status
 	// Output is stdout and stderr interleaved in the order they were written.
 	Output []byte
+	// Fingerprint is the fingerprint of the run, made from the final states of
+	// the parts of the world and from the output and status. Runs with the same
+	// RunOptions have the same Fingerprint; different ones mean that something
+	// the seed does not decide got into the run.
+	Fingerprint uint64
 }
 
 // Status is how the tests run in the simulator ended.
@@ -115,13 +120,12 @@ func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
 		default:
 			res.Status = StatusAborted
 		}
-		return res, nil
-	case err != nil:
-		return res, err
-	default:
+		err = nil
+	case err == nil:
 		res.Status = StatusPassed
-		return res, nil
 	}
+	res.Fingerprint = w.sumFingerprint(res.Output, res.Status)
+	return res, err
 }
 
 // Close releases the wazero resources of the Simulator.

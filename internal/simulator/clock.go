@@ -35,12 +35,15 @@ type clock struct {
 	now int64
 	// wallOffset is how far the wall clock is ahead of the monotonic clock, in nanoseconds.
 	wallOffset int64
+	// fingerprint is where now is added at the end of the run.
+	fingerprint *fingerprint
 }
 
-func newClock(seed uint64) *clock {
+func newClock(seed uint64, f *fingerprint) *clock {
 	return &clock{
-		now:        epoch,
-		wallOffset: int64(newRand(seed, streamWallOffset).Uint64() % wallOffsetRange),
+		now:         epoch,
+		wallOffset:  int64(newRandStream(seed, streamWallOffset).Uint64() % wallOffsetRange),
+		fingerprint: f,
 	}
 }
 
@@ -72,4 +75,11 @@ func (c *clock) nanosleep(ns int64) {
 // goroutines to expire.
 func (c *clock) osyield() {
 	c.now += yieldTick
+}
+
+// addToFingerprint adds the current time to the fingerprint; it is called at
+// the end of the run. now sums up every read of the clock, every yield and every
+// sleep skipped, so if any of them differ, so does the fingerprint.
+func (c *clock) addToFingerprint() {
+	c.fingerprint.add("now", c.now)
 }
