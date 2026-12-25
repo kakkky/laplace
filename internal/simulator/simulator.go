@@ -80,15 +80,15 @@ func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
 }
 
 // RunOptions configures one run of the test binary. The zero value runs all the
-// tests with seed 0. Run, List and Verbose are passed to the test binary as
-// flags of the testing package; empty ones are not passed.
+// tests with seed 0. RunPattern, ListPattern and Verbose are passed to the test
+// binary as flags of the testing package; empty ones are not passed.
 type RunOptions struct {
 	// Seed decides the randomness the test binary reads: runs with the same
 	// options behave the same.
-	Seed    uint64
-	Run     string // -test.run: regexp of the tests to run
-	List    string // -test.list: regexp of the tests to list without running
-	Verbose bool   // -test.v
+	Seed        uint64
+	RunPattern  string // -test.run: regexp of the tests to run
+	ListPattern string // -test.list: regexp of the tests to list without running
+	Verbose     bool   // -test.v
 }
 
 // Run runs the test binary once as opts says. It returns an error if the binary
@@ -141,11 +141,11 @@ func (s *Simulator) Close(ctx context.Context) error {
 // says, except for the parts that depend on the seed.
 func (s *Simulator) moduleConfig(opts RunOptions) wazero.ModuleConfig {
 	args := []string{"test.wasm"}
-	if opts.Run != "" {
-		args = append(args, "-test.run="+opts.Run)
+	if opts.RunPattern != "" {
+		args = append(args, "-test.run="+opts.RunPattern)
 	}
-	if opts.List != "" {
-		args = append(args, "-test.list="+opts.List)
+	if opts.ListPattern != "" {
+		args = append(args, "-test.list="+opts.ListPattern)
 	}
 	if opts.Verbose {
 		args = append(args, "-test.v")
