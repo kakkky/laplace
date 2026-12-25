@@ -1,9 +1,15 @@
 usage: laplace test [packages] [flags]
 
 Test runs the tests of the packages on wazero, like go test. Each top-level
-test runs alone in its own run of the test binary.
+test runs alone in its own run of the test binary, in a world decided by a
+seed: runs with the same seed behave the same.
 
 Flags:
+
+	-count n
+	    Run each test with n seeds, counting up from -seed or, without it,
+	    from a random seed (default 1). If some fail, print the first of
+	    them with a command that reproduces the failure, and how many failed.
 
 	-list regexp
 	    List tests, examples, or fuzz tests matching the regular expression.
@@ -16,6 +22,10 @@ Flags:
 	    slash (/) characters into a sequence of regular expressions, and each
 	    part of a test's identifier must match the corresponding element in
 	    the sequence, if any.
+
+	-seed n
+	    Start the seeds from n. With the default -count 1, this runs each
+	    test with seed n only, to replay a failing seed.
 
 	-v
 	    Verbose output: log all tests as they are run. Also print all

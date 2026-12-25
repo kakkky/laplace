@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,10 @@ type testFlags struct {
 	run     string
 	list    string
 	verbose bool
+	// count is how many seeds each test function runs with.
+	count int
+	// seed is the first seed. Without -seed, parseTestFlags draws it at random.
+	seed uint64
 }
 
 // runTest runs the tests of the packages that args name, relative to workDir,
@@ -74,6 +79,9 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 	fs.StringVar(&flags.run, "run", "", "")
 	fs.StringVar(&flags.list, "list", "", "")
 	fs.BoolVar(&flags.verbose, "v", false, "")
+	fs.IntVar(&flags.count, "count", 1, "")
+	// A random first seed is kept short enough to type in a reproduce command.
+	fs.Uint64Var(&flags.seed, "seed", rand.Uint64N(1_000_000_000), "")
 
 	usageError := func(err error) error {
 		if errors.Is(err, flag.ErrHelp) {
@@ -93,6 +101,9 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 			return testFlags{}, nil, usageError(err)
 		}
 	}
+	if flags.count < 1 {
+		return testFlags{}, nil, usageError(fmt.Errorf("invalid -count %d (want >= 1)", flags.count))
+	}
 	if len(patterns) == 0 {
 		patterns = []string{"."}
 	}
@@ -100,9 +111,6 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 }
 
 // --- Per package ---
-
-// defaultSeed is the seed of every run until -seed and -count choose seeds.
-const defaultSeed uint64 = 0
 
 // handleTestPackage builds the tests of pkg and loads them into a simulator,
 // then writes to w, as go test does, the list of the tests with -list or the
@@ -169,7 +177,7 @@ func wasip1SkipReason(tc *toolchain.Toolchain, pkg toolchain.Package) string {
 // listPackageTest writes to w the names of the tests that match -list, as go
 // test does.
 func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, flags testFlags, start time.Time, w io.Writer) bool {
-	res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, ListPattern: flags.list})
+	res, err := sim.Run(ctx, simulator.RunOptions{ListPattern: flags.list})
 	w.Write(res.Output)
 	switch {
 	case err != nil:
@@ -185,7 +193,7 @@ func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchai
 // runPackageTest runs the tests that match -run one at a time and writes the
 // results to w as go test does. It reports whether they all passed.
 func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, flags testFlags, start time.Time, w io.Writer) bool {
-	tests, err := listTests(ctx, sim, flags.run)
+	tests, err := listTestFuncs(ctx, sim, flags.run)
 	switch {
 	case err != nil:
 		fmt.Fprintln(w, err)
@@ -200,30 +208,8 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 
 	passed := true
 	for _, test := range tests {
-		res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, RunPattern: test.runPattern(), Verbose: flags.verbose})
-		// A test binary that runs to the end prints PASS or FAIL as its last
-		// line. Running the tests one at a time would repeat it, so it is
-		// dropped and printed once at the end of the package, as in go test.
-		out := res.Output
-		switch {
-		case err == nil && res.Status == simulator.StatusPassed:
-			out = bytes.TrimSuffix(out, []byte("PASS\n"))
-		case err == nil && res.Status == simulator.StatusFailed:
-			out = bytes.TrimSuffix(out, []byte("FAIL\n"))
-		}
-		switch {
-		case err != nil:
-			w.Write(out)
-			// The test binary exits with a code even on failures and panics, so
-			// this means wasm itself stopped (a trap or a wazero error). Report it
-			// as a laplace problem, apart from the output of the test.
-			fmt.Fprintf(w, "laplace: %s stopped without an exit code: %v\n", test.name, err)
+		if !runTestFunc(ctx, sim, pkg, test, flags, w) {
 			passed = false
-		case res.Status != simulator.StatusPassed:
-			w.Write(out)
-			passed = false
-		case flags.verbose:
-			w.Write(out)
 		}
 	}
 
@@ -239,11 +225,83 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 	}
 }
 
+// runTestFunc runs the test function test with every seed that flags give, in
+// order, and writes the result to w as go test does. If some seeds fail, it
+// writes the output of the first of them, a command that reproduces it, and how
+// many failed. It reports whether all the seeds passed.
+func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, test testFunc, flags testFlags, w io.Writer) bool {
+	opts := simulator.RunOptions{RunPattern: test.runPattern(), Verbose: flags.verbose}
+	// verboseOutput is the output written with -v when all the seeds pass: that
+	// of the first seed only, not to repeat the same output for every seed.
+	var verboseOutput []byte
+	// failedCount is how many seeds failed. failedSeed, failedRes and
+	// failedSimErr are the run of the first failing seed; failedSimErr is not nil
+	// only if the test binary stopped without an exit code.
+	var (
+		failedCount  int
+		failedSeed   uint64
+		failedRes    simulator.Result
+		failedSimErr error
+	)
+	for i := range flags.count {
+		opts.Seed = flags.seed + uint64(i)
+		res, err := sim.Run(ctx, opts)
+		switch {
+		case err == nil && res.Status == simulator.StatusPassed:
+			if i == 0 {
+				verboseOutput = res.Output
+			}
+		default:
+			failedCount++
+			if failedCount == 1 {
+				failedSeed, failedRes, failedSimErr = opts.Seed, res, err
+			}
+		}
+	}
+	// A test binary that runs to the end prints PASS or FAIL as its last
+	// line. Running the tests one at a time would repeat it, so it is
+	// dropped and printed once at the end of the package, as in go test.
+	if failedCount == 0 {
+		if flags.verbose {
+			w.Write(bytes.TrimSuffix(verboseOutput, []byte("PASS\n")))
+		}
+		return true
+	}
+
+	switch {
+	case failedSimErr != nil:
+		w.Write(failedRes.Output)
+		// The test binary exits with a code even on failures and panics, so
+		// this means wasm itself stopped (a trap or a wazero error). Report it
+		// as a laplace problem, apart from the output of the test.
+		fmt.Fprintf(w, "laplace: %s stopped without an exit code: %v\n", test.name, failedSimErr)
+	case failedRes.Status == simulator.StatusFailed:
+		w.Write(bytes.TrimSuffix(failedRes.Output, []byte("FAIL\n")))
+	default:
+		// A panic ends the test binary before it prints FAIL.
+		w.Write(failedRes.Output)
+	}
+	switch {
+	case flags.count > 1:
+		fmt.Fprintf(w, "    seed: %d (%d of %d seeds failed)\n", failedSeed, failedCount, flags.count)
+	default:
+		fmt.Fprintf(w, "    seed: %d\n", failedSeed)
+	}
+	// Run the seed again: a different run means that something the seed does not decide got in.
+	opts.Seed = failedSeed
+	replayRes, replaySimErr := sim.Run(ctx, opts)
+	if (replaySimErr != nil) != (failedSimErr != nil) || replayRes.Status != failedRes.Status || replayRes.Fingerprint != failedRes.Fingerprint {
+		fmt.Fprintf(w, "    WARNING: replaying seed %d gave a different result; the run is not deterministic\n", failedSeed)
+	}
+	fmt.Fprintf(w, "    reproduce: laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), failedSeed)
+	return false
+}
+
 // --- Selecting the tests that match -run ---
 
-// testToRun is a top-level test that matches -run, with the subtests to run
+// testFunc is a top-level test that matches -run, with the subtests to run
 // in it.
-type testToRun struct {
+type testFunc struct {
 	name string // the name of the top-level test, such as "TestA"
 	// subs are what follows the first / in the patterns of -run that match
 	// this test, such as ["sub1"]. It is nil, to run all the subtests, if a
@@ -257,7 +315,7 @@ type testToRun struct {
 // is joined by / with the subtest parts of -run, which are regexps too.
 // For example, {name: "TestA", subs: ["sub1", "sub2"]} gives
 // ^TestA$/sub1|^TestA$/sub2.
-func (t testToRun) runPattern() string {
+func (t testFunc) runPattern() string {
 	namePattern := "^" + regexp.QuoteMeta(t.name) + "$"
 	if t.subs == nil {
 		return namePattern
@@ -273,8 +331,8 @@ func (t testToRun) runPattern() string {
 // tests).
 var testNameRe = regexp.MustCompile(`^(Test|Example|Fuzz)\w*$`)
 
-// listTests returns the top-level tests that match run, in source order.
-func listTests(ctx context.Context, sim *simulator.Simulator, run string) ([]testToRun, error) {
+// listTestFuncs returns the top-level tests that match run, in source order.
+func listTestFuncs(ctx context.Context, sim *simulator.Simulator, run string) ([]testFunc, error) {
 	// -run such as "TestA/sub1|TestB" lists patterns separated by |, each
 	// with the subtests after /. Split each pattern into the top-level part
 	// and the subtest part.
@@ -292,7 +350,7 @@ func listTests(ctx context.Context, sim *simulator.Simulator, run string) ([]tes
 		specs = append(specs, runSpec{topLevelRe: re, sub: strings.Join(levels[1:], "/")})
 	}
 
-	res, err := sim.Run(ctx, simulator.RunOptions{Seed: defaultSeed, ListPattern: "."})
+	res, err := sim.Run(ctx, simulator.RunOptions{ListPattern: "."})
 	if err != nil {
 		return nil, fmt.Errorf("listing tests: %w\n%s", err, res.Output)
 	}
@@ -314,14 +372,14 @@ func listTests(ctx context.Context, sim *simulator.Simulator, run string) ([]tes
 		return subs, ok
 	}
 
-	var tests []testToRun
+	var tests []testFunc
 	// -test.list prints one name per line.
 	for testName := range strings.SplitSeq(string(res.Output), "\n") {
 		if !testNameRe.MatchString(testName) {
 			continue // benchmarks, output of package initialization, and so on
 		}
 		if subs, ok := subsFor(testName); ok {
-			tests = append(tests, testToRun{name: testName, subs: subs})
+			tests = append(tests, testFunc{name: testName, subs: subs})
 		}
 	}
 	return tests, nil

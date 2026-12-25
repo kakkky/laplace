@@ -86,7 +86,8 @@ func TestRunTest(t *testing.T) {
 		name    string
 		args    []string
 		wantErr error
-		// wantOutput is the lines of the output, with durations replaced by X.XXXs.
+		// wantOutput is the lines of the output, with durations replaced by X.XXXs
+		// and seeds by N.
 		wantOutput []string
 	}{
 		{
@@ -169,6 +170,8 @@ func TestRunTest(t *testing.T) {
 				"ok  \tm/a\tX.XXXs",
 				"--- FAIL: TestB2 (X.XXXs)",
 				"    b_test.go:4: boom",
+				"    seed: N",
+				"    reproduce: laplace test m/b -run '^TestB2$' -seed N",
 				"FAIL",
 				"FAIL\tm/b\tX.XXXs",
 				"?   \tm/c\t[no test files]",
@@ -196,6 +199,47 @@ func TestRunTest(t *testing.T) {
 			},
 		},
 		{
+			name: "seed",
+			args: []string{"-v", "-seed", "5", "./a", "-run", "A1"},
+			wantOutput: []string{
+				"=== RUN   TestA1",
+				"    a_test.go:3: a1",
+				"--- PASS: TestA1 (X.XXXs)",
+				"PASS",
+				"ok  \tm/a\tX.XXXs",
+			},
+		},
+		{
+			name: "count",
+			args: []string{"-v", "-count", "3", "./a", "-run", "A1"},
+			wantOutput: []string{
+				"=== RUN   TestA1",
+				"    a_test.go:3: a1",
+				"--- PASS: TestA1 (X.XXXs)",
+				"PASS",
+				"ok  \tm/a\tX.XXXs",
+			},
+		},
+		{
+			name:    "seed and count",
+			args:    []string{"-seed", "5", "-count", "3", "./b", "-run", "B2"},
+			wantErr: ErrTestsFailed,
+			wantOutput: []string{
+				"--- FAIL: TestB2 (X.XXXs)",
+				"    b_test.go:4: boom",
+				"    seed: N (3 of 3 seeds failed)",
+				"    reproduce: laplace test m/b -run '^TestB2$' -seed N",
+				"FAIL",
+				"FAIL\tm/b\tX.XXXs",
+				"FAIL",
+			},
+		},
+		{
+			name:    "count below 1",
+			args:    []string{"-count", "0", "./a"},
+			wantErr: ErrInvalidUsage,
+		},
+		{
 			name:    "help",
 			args:    []string{"-h"},
 			wantErr: ErrInvalidUsage,
@@ -220,10 +264,56 @@ func TestRunTest(t *testing.T) {
 			if len(tt.wantOutput) > 0 {
 				want = strings.Join(tt.wantOutput, "\n") + "\n"
 			}
-			assert.Equal(t, want, elapsedRe.ReplaceAllString(out.String(), "X.XXXs"))
+			got := elapsedRe.ReplaceAllString(out.String(), "X.XXXs")
+			got = seedRe.ReplaceAllString(got, "${1}N")
+			assert.Equal(t, want, got)
 		})
 	}
 }
 
+// TestRunTest_ReplayFailingSeed explores with -count a test whose result
+// depends on the seed, finds a failing seed, and checks that replaying it with
+// -seed gives the same failure.
+func TestRunTest_ReplayFailingSeed(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import "testing"`,
+			`// TestMapOrder fails with the seeds that iterate 0 first.`,
+			`func TestMapOrder(t *testing.T) {`,
+			`	m := map[int]bool{0: true, 1: true, 2: true, 3: true}`,
+			`	for k := range m {`,
+			`		if k == 0 {`,
+			`			t.Fatal("0 came first")`,
+			`		}`,
+			`		break`,
+			`	}`,
+			`}`,
+		},
+	})
+
+	// run runs laplace test with args, checks that the test fails, and returns the output.
+	run := func(args ...string) string {
+		var out bytes.Buffer
+		err := runTest(args, workDir, &out)
+		require.ErrorIs(t, err, ErrTestsFailed)
+		return out.String()
+	}
+
+	// Exploring 100 seeds fails with one that iterates 0 first, and prints it.
+	explored := run("-count", "100")
+	m := regexp.MustCompile(`seed: (\d+)`).FindStringSubmatch(explored)
+	require.NotNil(t, m, "no failing seed in:\n%s", explored)
+	seed := m[1]
+
+	// Replaying that seed gives the same failure with the same seed.
+	replayed := run("-seed", seed)
+	assert.Contains(t, replayed, "0 came first")
+	assert.Contains(t, replayed, "seed: "+seed+"\n")
+}
+
 // elapsedRe matches durations in the output, such as 1.234s and 0.00s.
 var elapsedRe = regexp.MustCompile(`\d+\.\d+s`)
+
+// seedRe matches the seeds in the output, in "seed: N" and "-seed N".
+var seedRe = regexp.MustCompile(`(seed:? )\d+`)
