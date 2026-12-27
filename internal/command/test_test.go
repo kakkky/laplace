@@ -312,6 +312,85 @@ func TestRunTest_ReplayFailingSeed(t *testing.T) {
 	assert.Contains(t, replayed, "seed: "+seed+"\n")
 }
 
+// TestRunTest_CheckDeterminism checks that, with LAPLACE_CHECK_DETERMINISM=1, a
+// test that the seed does not decide is reported as failing even if it passes.
+// It uses t.Setenv, so it does not run in parallel.
+func TestRunTest_CheckDeterminism(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"nd/nd_test.go": {
+			`package nd`,
+			`import (`,
+			`	"os"`,
+			`	"testing"`,
+			`	"time"`,
+			`)`,
+			`// The file of the host grows on every run, so the seed does not decide how long TestCounter sleeps.`,
+			`func TestCounter(t *testing.T) {`,
+			`	b, _ := os.ReadFile("counter.txt")`,
+			`	os.WriteFile("counter.txt", append(b, 'x'), 0o644)`,
+			`	time.Sleep(time.Duration(len(b)) * time.Millisecond)`,
+			`}`,
+		},
+		"d/d_test.go": {
+			`package d`,
+			`import (`,
+			`	"testing"`,
+			`	"time"`,
+			`)`,
+			`func TestSleep(t *testing.T) { time.Sleep(time.Second) }`,
+		},
+	})
+
+	for _, tt := range []struct {
+		name    string
+		env     string // LAPLACE_CHECK_DETERMINISM
+		args    []string
+		wantErr error
+		// wantOutput is the lines of the output, with durations replaced by X.XXXs
+		// and seeds by N.
+		wantOutput []string
+	}{
+		{
+			name:    "nondeterministic test",
+			env:     "1",
+			args:    []string{"./nd"},
+			wantErr: ErrTestsFailed,
+			wantOutput: []string{
+				"laplace: TestCounter is not deterministic: replaying seed N gave a different result",
+				"    reproduce: LAPLACE_CHECK_DETERMINISM=1 laplace test m/nd -run '^TestCounter$' -seed N",
+				"FAIL",
+				"FAIL\tm/nd\tX.XXXs",
+				"FAIL",
+			},
+		},
+		{
+			name: "deterministic test",
+			env:  "1",
+			args: []string{"-count", "3", "./d"},
+			wantOutput: []string{
+				"ok  \tm/d\tX.XXXs",
+			},
+		},
+		{
+			name: "nondeterministic test without the check",
+			args: []string{"./nd"},
+			wantOutput: []string{
+				"ok  \tm/nd\tX.XXXs",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("LAPLACE_CHECK_DETERMINISM", tt.env)
+			var out bytes.Buffer
+			err := runTest(tt.args, workDir, &out)
+			require.ErrorIs(t, err, tt.wantErr)
+			got := elapsedRe.ReplaceAllString(out.String(), "X.XXXs")
+			got = seedRe.ReplaceAllString(got, "${1}N")
+			assert.Equal(t, strings.Join(tt.wantOutput, "\n")+"\n", got)
+		})
+	}
+}
+
 // elapsedRe matches durations in the output, such as 1.234s and 0.00s.
 var elapsedRe = regexp.MustCompile(`\d+\.\d+s`)
 

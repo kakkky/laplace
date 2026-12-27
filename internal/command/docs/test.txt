@@ -30,3 +30,10 @@ Flags:
 	-v
 	    Verbose output: log all tests as they are run. Also print all
 	    text from Log and Logf calls even if the test succeeds.
+
+Environment:
+
+	LAPLACE_CHECK_DETERMINISM=1
+	    Run each seed twice, and fail the tests whose two runs differ:
+	    something the seed does not decide, such as a file of the host, got
+	    into them. Use it to find out why a failing seed does not replay.

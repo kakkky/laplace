@@ -31,6 +31,10 @@ type testOptions struct {
 	count int
 	// seed is the first seed. Without -seed, parseTestArgs draws it at random.
 	seed uint64
+	// checkDeterminism runs each seed twice to check that the runs are the same.
+	// It is not a flag but a diagnostic setting that runTest takes from the
+	// environment variable LAPLACE_CHECK_DETERMINISM=1.
+	checkDeterminism bool
 }
 
 // runTest runs the tests of the packages that args name, relative to workDir,
@@ -40,6 +44,7 @@ func runTest(args []string, workDir string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	testOpts.checkDeterminism = os.Getenv("LAPLACE_CHECK_DETERMINISM") == "1"
 	tc, err := toolchain.New(workDir)
 	if err != nil {
 		return err
@@ -244,9 +249,18 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 		failedRes    simulator.Result
 		failedSimErr error
 	)
+	// nondeterministicCount is how many seeds ran otherwise when run again, and
+	// nondeterministicSeed is the first of them.
+	var (
+		nondeterministicCount int
+		nondeterministicSeed  uint64
+	)
 	for i := range testOpts.count {
 		opts.Seed = testOpts.seed + uint64(i)
 		res, err := sim.Run(ctx, opts)
+		// replay tells whether to run this seed again: every seed with
+		// checkDeterminism, otherwise only the first failing one.
+		replay := testOpts.checkDeterminism
 		switch {
 		case err == nil && res.Status == simulator.StatusPassed:
 			if i == 0 {
@@ -256,46 +270,64 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 			failedCount++
 			if failedCount == 1 {
 				failedSeed, failedRes, failedSimErr = opts.Seed, res, err
+				replay = true
+			}
+		}
+		// Run the seed again: a different run means that something the seed does not decide got in.
+		if replay {
+			replayRes, replaySimErr := sim.Run(ctx, opts)
+			deterministic := (replaySimErr != nil) == (err != nil) && replayRes.Status == res.Status && replayRes.Fingerprint == res.Fingerprint
+			if !deterministic {
+				nondeterministicCount++
+				if nondeterministicCount == 1 {
+					nondeterministicSeed = opts.Seed
+				}
 			}
 		}
 	}
 	// A test binary that runs to the end prints PASS or FAIL as its last
 	// line. Running the tests one at a time would repeat it, so it is
 	// dropped and printed once at the end of the package, as in go test.
-	if failedCount == 0 {
+	switch {
+	case nondeterministicCount > 0:
+		// Replaying a failing seed of a nondeterministic run may not fail the
+		// same way, so only the nondeterminism is reported, not the failure.
+		switch {
+		case testOpts.checkDeterminism && testOpts.count > 1:
+			fmt.Fprintf(w, "laplace: %s is not deterministic: replaying seed %d gave a different result (%d of %d seeds)\n", test.name, nondeterministicSeed, nondeterministicCount, testOpts.count)
+		default:
+			fmt.Fprintf(w, "laplace: %s is not deterministic: replaying seed %d gave a different result\n", test.name, nondeterministicSeed)
+		}
+		fmt.Fprintf(w, "    reproduce: LAPLACE_CHECK_DETERMINISM=1 laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), nondeterministicSeed)
+		return false
+	case failedCount > 0:
+		switch {
+		case failedSimErr != nil:
+			w.Write(failedRes.Output)
+			// The test binary exits with a code even on failures and panics, so
+			// this means wasm itself stopped (a trap or a wazero error). Report it
+			// as a laplace problem, apart from the output of the test.
+			fmt.Fprintf(w, "laplace: %s stopped without an exit code: %v\n", test.name, failedSimErr)
+		case failedRes.Status == simulator.StatusFailed:
+			w.Write(bytes.TrimSuffix(failedRes.Output, []byte("FAIL\n")))
+		default:
+			// A panic ends the test binary before it prints FAIL.
+			w.Write(failedRes.Output)
+		}
+		switch {
+		case testOpts.count > 1:
+			fmt.Fprintf(w, "    seed: %d (%d of %d seeds failed)\n", failedSeed, failedCount, testOpts.count)
+		default:
+			fmt.Fprintf(w, "    seed: %d\n", failedSeed)
+		}
+		fmt.Fprintf(w, "    reproduce: laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), failedSeed)
+		return false
+	default:
 		if testOpts.verbose {
 			w.Write(bytes.TrimSuffix(verboseOutput, []byte("PASS\n")))
 		}
 		return true
 	}
-
-	switch {
-	case failedSimErr != nil:
-		w.Write(failedRes.Output)
-		// The test binary exits with a code even on failures and panics, so
-		// this means wasm itself stopped (a trap or a wazero error). Report it
-		// as a laplace problem, apart from the output of the test.
-		fmt.Fprintf(w, "laplace: %s stopped without an exit code: %v\n", test.name, failedSimErr)
-	case failedRes.Status == simulator.StatusFailed:
-		w.Write(bytes.TrimSuffix(failedRes.Output, []byte("FAIL\n")))
-	default:
-		// A panic ends the test binary before it prints FAIL.
-		w.Write(failedRes.Output)
-	}
-	switch {
-	case testOpts.count > 1:
-		fmt.Fprintf(w, "    seed: %d (%d of %d seeds failed)\n", failedSeed, failedCount, testOpts.count)
-	default:
-		fmt.Fprintf(w, "    seed: %d\n", failedSeed)
-	}
-	// Run the seed again: a different run means that something the seed does not decide got in.
-	opts.Seed = failedSeed
-	replayRes, replaySimErr := sim.Run(ctx, opts)
-	if (replaySimErr != nil) != (failedSimErr != nil) || replayRes.Status != failedRes.Status || replayRes.Fingerprint != failedRes.Fingerprint {
-		fmt.Fprintf(w, "    WARNING: replaying seed %d gave a different result; the run is not deterministic\n", failedSeed)
-	}
-	fmt.Fprintf(w, "    reproduce: laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), failedSeed)
-	return false
 }
 
 // --- Selecting the tests that match -run ---
