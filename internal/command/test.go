@@ -19,23 +19,24 @@ import (
 	"github.com/kakkky/laplace/internal/toolchain"
 )
 
-// --- Entry point and flags ---
+// --- Entry point and options ---
 
-// testFlags are the flags of laplace test.
-type testFlags struct {
+// testOptions are the options of a run of laplace test: its flags, and the
+// settings of environment variables.
+type testOptions struct {
 	run     string
 	list    string
 	verbose bool
 	// count is how many seeds each test function runs with.
 	count int
-	// seed is the first seed. Without -seed, parseTestFlags draws it at random.
+	// seed is the first seed. Without -seed, parseTestArgs draws it at random.
 	seed uint64
 }
 
 // runTest runs the tests of the packages that args name, relative to workDir,
 // on the simulator.
 func runTest(args []string, workDir string, w io.Writer) error {
-	flags, patterns, err := parseTestFlags(args)
+	testOpts, patterns, err := parseTestArgs(args)
 	if err != nil {
 		return err
 	}
@@ -59,7 +60,7 @@ func runTest(args []string, workDir string, w io.Writer) error {
 	}
 	var failed bool
 	for _, pkg := range pkgs {
-		if !handleTestPackage(ctx, tc, pkg, flags, cacheDir, w) {
+		if !handleTestPackage(ctx, tc, pkg, testOpts, cacheDir, w) {
 			failed = true
 		}
 	}
@@ -71,17 +72,17 @@ func runTest(args []string, workDir string, w io.Writer) error {
 	return nil
 }
 
-// parseTestFlags splits args, which mix flags and package patterns as in go
-// test, into the flags and the patterns. The patterns default to ".".
-func parseTestFlags(args []string) (flags testFlags, patterns []string, err error) {
+// parseTestArgs splits args, which mix flags and package patterns as in go
+// test, into the options they give and the patterns. The patterns default to ".".
+func parseTestArgs(args []string) (testOpts testOptions, patterns []string, err error) {
 	fs := flag.NewFlagSet("laplace test", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&flags.run, "run", "", "")
-	fs.StringVar(&flags.list, "list", "", "")
-	fs.BoolVar(&flags.verbose, "v", false, "")
-	fs.IntVar(&flags.count, "count", 1, "")
+	fs.StringVar(&testOpts.run, "run", "", "")
+	fs.StringVar(&testOpts.list, "list", "", "")
+	fs.BoolVar(&testOpts.verbose, "v", false, "")
+	fs.IntVar(&testOpts.count, "count", 1, "")
 	// A random first seed is kept short enough to type in a reproduce command.
-	fs.Uint64Var(&flags.seed, "seed", rand.Uint64N(1_000_000_000), "")
+	fs.Uint64Var(&testOpts.seed, "seed", rand.Uint64N(1_000_000_000), "")
 
 	usageError := func(err error) error {
 		if errors.Is(err, flag.ErrHelp) {
@@ -91,23 +92,23 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 		return ErrInvalidUsage.With(fmt.Sprintf("test: %v\n\n%s", err, testUsage))
 	}
 	if err := fs.Parse(args); err != nil {
-		return testFlags{}, nil, usageError(err)
+		return testOptions{}, nil, usageError(err)
 	}
 	// fs.Parse stops at the first non-flag: take it as a pattern and parse the
 	// rest again.
 	for fs.NArg() > 0 {
 		patterns = append(patterns, fs.Arg(0))
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
-			return testFlags{}, nil, usageError(err)
+			return testOptions{}, nil, usageError(err)
 		}
 	}
-	if flags.count < 1 {
-		return testFlags{}, nil, usageError(fmt.Errorf("invalid -count %d (want >= 1)", flags.count))
+	if testOpts.count < 1 {
+		return testOptions{}, nil, usageError(fmt.Errorf("invalid -count %d (want >= 1)", testOpts.count))
 	}
 	if len(patterns) == 0 {
 		patterns = []string{"."}
 	}
-	return flags, patterns, nil
+	return testOpts, patterns, nil
 }
 
 // --- Per package ---
@@ -115,7 +116,7 @@ func parseTestFlags(args []string) (flags testFlags, patterns []string, err erro
 // handleTestPackage builds the tests of pkg and loads them into a simulator,
 // then writes to w, as go test does, the list of the tests with -list or the
 // results of running them otherwise. It reports whether everything passed.
-func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolchain.Package, flags testFlags, cacheDir string, w io.Writer) bool {
+func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolchain.Package, testOpts testOptions, cacheDir string, w io.Writer) bool {
 	start := time.Now()
 	wasm, err := tc.BuildPackageTest(pkg.ImportPath)
 	if err != nil {
@@ -149,10 +150,10 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 	defer sim.Close(ctx)
 
 	switch {
-	case flags.list != "":
-		return listPackageTest(ctx, sim, pkg, flags, start, w)
+	case testOpts.list != "":
+		return listPackageTest(ctx, sim, pkg, testOpts, start, w)
 	default:
-		return runPackageTest(ctx, sim, pkg, flags, start, w)
+		return runPackageTest(ctx, sim, pkg, testOpts, start, w)
 	}
 }
 
@@ -176,8 +177,8 @@ func wasip1SkipReason(tc *toolchain.Toolchain, pkg toolchain.Package) string {
 
 // listPackageTest writes to w the names of the tests that match -list, as go
 // test does.
-func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, flags testFlags, start time.Time, w io.Writer) bool {
-	res, err := sim.Run(ctx, simulator.RunOptions{ListPattern: flags.list})
+func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, testOpts testOptions, start time.Time, w io.Writer) bool {
+	res, err := sim.Run(ctx, simulator.RunOptions{ListPattern: testOpts.list})
 	w.Write(res.Output)
 	switch {
 	case err != nil:
@@ -192,14 +193,14 @@ func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchai
 
 // runPackageTest runs the tests that match -run one at a time and writes the
 // results to w as go test does. It reports whether they all passed.
-func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, flags testFlags, start time.Time, w io.Writer) bool {
-	tests, err := listTestFuncs(ctx, sim, flags.run)
+func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, testOpts testOptions, start time.Time, w io.Writer) bool {
+	tests, err := listTestFuncs(ctx, sim, testOpts.run)
 	switch {
 	case err != nil:
 		fmt.Fprintln(w, err)
 		return packageTestFailed(w, pkg, start, "")
 	case len(tests) == 0:
-		if flags.verbose {
+		if testOpts.verbose {
 			// go test -v shows these two lines, which the test binary prints.
 			fmt.Fprintln(w, "testing: warning: no tests to run\nPASS")
 		}
@@ -208,7 +209,7 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 
 	passed := true
 	for _, test := range tests {
-		if !runTestFunc(ctx, sim, pkg, test, flags, w) {
+		if !runTestFunc(ctx, sim, pkg, test, testOpts, w) {
 			passed = false
 		}
 	}
@@ -217,7 +218,7 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 	case !passed:
 		fmt.Fprintln(w, "FAIL")
 		return packageTestFailed(w, pkg, start, "")
-	case flags.verbose:
+	case testOpts.verbose:
 		fmt.Fprintln(w, "PASS")
 		return packageTestPassed(w, pkg, start, "")
 	default:
@@ -225,12 +226,12 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 	}
 }
 
-// runTestFunc runs the test function test with every seed that flags give, in
+// runTestFunc runs the test function test with every seed that testOpts give, in
 // order, and writes the result to w as go test does. If some seeds fail, it
 // writes the output of the first of them, a command that reproduces it, and how
 // many failed. It reports whether all the seeds passed.
-func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, test testFunc, flags testFlags, w io.Writer) bool {
-	opts := simulator.RunOptions{RunPattern: test.runPattern(), Verbose: flags.verbose}
+func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, test testFunc, testOpts testOptions, w io.Writer) bool {
+	opts := simulator.RunOptions{RunPattern: test.runPattern(), Verbose: testOpts.verbose}
 	// verboseOutput is the output written with -v when all the seeds pass: that
 	// of the first seed only, not to repeat the same output for every seed.
 	var verboseOutput []byte
@@ -243,8 +244,8 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 		failedRes    simulator.Result
 		failedSimErr error
 	)
-	for i := range flags.count {
-		opts.Seed = flags.seed + uint64(i)
+	for i := range testOpts.count {
+		opts.Seed = testOpts.seed + uint64(i)
 		res, err := sim.Run(ctx, opts)
 		switch {
 		case err == nil && res.Status == simulator.StatusPassed:
@@ -262,7 +263,7 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 	// line. Running the tests one at a time would repeat it, so it is
 	// dropped and printed once at the end of the package, as in go test.
 	if failedCount == 0 {
-		if flags.verbose {
+		if testOpts.verbose {
 			w.Write(bytes.TrimSuffix(verboseOutput, []byte("PASS\n")))
 		}
 		return true
@@ -282,8 +283,8 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 		w.Write(failedRes.Output)
 	}
 	switch {
-	case flags.count > 1:
-		fmt.Fprintf(w, "    seed: %d (%d of %d seeds failed)\n", failedSeed, failedCount, flags.count)
+	case testOpts.count > 1:
+		fmt.Fprintf(w, "    seed: %d (%d of %d seeds failed)\n", failedSeed, failedCount, testOpts.count)
 	default:
 		fmt.Fprintf(w, "    seed: %d\n", failedSeed)
 	}
