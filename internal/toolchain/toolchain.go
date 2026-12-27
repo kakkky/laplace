@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 )
@@ -18,6 +19,10 @@ type Toolchain struct {
 	// workDir is the working directory of go commands; package patterns and
 	// go.mod are resolved relative to it.
 	workDir string
+	// cacheDir is where overlays are kept. It is empty if there is no user
+	// cache directory, and then each build writes its overlay to a temporary
+	// directory.
+	cacheDir string
 }
 
 // New locates the Go installation whose go command runs in workDir.
@@ -36,7 +41,16 @@ func New(workDir string) (*Toolchain, error) {
 	if err := json.Unmarshal(out, &env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
-	return &Toolchain{goVersion: env.GOVERSION, goroot: env.GOROOT, workDir: workDir}, nil
+	var cacheDir string
+	if base, err := os.UserCacheDir(); err == nil {
+		cacheDir = filepath.Join(base, "laplace")
+	}
+	return &Toolchain{
+		goVersion: env.GOVERSION,
+		goroot:    env.GOROOT,
+		workDir:   workDir,
+		cacheDir:  cacheDir,
+	}, nil
 }
 
 // GoVersion returns the Go version, such as "go1.27.1".

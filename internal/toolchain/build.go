@@ -33,7 +33,16 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	defer os.RemoveAll(tmpDir)
 	wasmPath := filepath.Join(tmpDir, "test.wasm")
 
-	cmd := t.wasip1GoCmd("test", "-c", "-o", wasmPath, importPath)
+	overlayDir := t.cacheDir
+	if overlayDir == "" {
+		overlayDir = tmpDir
+	}
+	overlayPath, err := t.overlay(overlayDir)
+	if err != nil {
+		return nil, fmt.Errorf("overlay: %w", err)
+	}
+
+	cmd := t.wasip1GoCmd("test", "-c", "-overlay", overlayPath, "-o", wasmPath, importPath)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
