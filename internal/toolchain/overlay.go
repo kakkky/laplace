@@ -9,6 +9,8 @@
 // A diff is applied by its context, not by its line numbers, so that it keeps
 // applying across Go releases as long as the lines around a change are
 // unchanged. A hunk whose context does not match exactly once is an error.
+// The line numbers in a hunk header (@@ -3455,7 ...) are only a hint at where the
+// hunk was in the Go release the diff was made against, and are not used.
 
 package toolchain
 
