@@ -1,0 +1,32 @@
+--- a/runtime/proc.go
++++ b/runtime/proc.go
+@@ -3455,13 +3455,4 @@
+-	// Check the global runnable queue once in a while to ensure fairness.
+-	// Otherwise two goroutines can completely occupy the local runqueue
+-	// by constantly respawning each other.
+-	if pp.schedtick%61 == 0 && !sched.runq.empty() {
+-		lock(&sched.lock)
+-		gp := globrunqget()
+-		unlock(&sched.lock)
+-		if gp != nil {
+-			return gp, false, false
+-		}
+-	}
++	// laplace: the host chooses every goroutine to run next in runqget, so skip
++	// taking one directly from the global runq once in 61 times.
+ 
+ 	// Wake up the finalizer G.
+@@ -7649,4 +7649,5 @@
+ func runqget(pp *p) (gp *g, inheritTime bool) {
++	laplaceDrainGlobal(pp)
+ 	// If there's a runnext, it's the next G to run.
+ 	next := pp.runnext
+ 	// If the runnext is non-0 and the CAS fails, it could only have been stolen by another P,
+@@ -7662,6 +7663,7 @@
+ 		if t == h {
+ 			return nil, false
+ 		}
++		laplaceSchedNext(pp, h, t)
+ 		gp := pp.runq[h%uint32(len(pp.runq))].ptr()
+ 		if atomic.CasRel(&pp.runqhead, h, h+1) { // cas-release, commits consume
+ 			return gp, false

@@ -12,7 +12,7 @@ import (
 const (
 	streamGuest      uint64 = iota // the guest's random_get
 	streamWallOffset               // the offset of the wall clock
-	// TODO: streamSched for choosing the goroutine to run next
+	streamSched                    // the goroutine to run next (sched_next)
 	// TODO: streamNet for network faults
 )
 

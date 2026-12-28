@@ -1,0 +1,58 @@
+package runtime
+
+import "unsafe"
+
+// laplaceRunnableGoids holds the IDs passed to laplace_sched_next. As a local
+// variable it would escape to the heap as a pointer passed to a wasmimport and
+// allocate on every goroutine switch, so there is a single global one (there is
+// only one P, so it is never used concurrently).
+var laplaceRunnableGoids [len(p{}.runq)]uint64
+
+// laplaceDrainGlobal moves the goroutines in the global runq to the tail of pp's
+// local runq so that the host chooses from a single list. The list is in the order
+// Go would normally choose (the local runq, then the global runq), so its first
+// goroutine is Go's own choice.
+//
+// It leaves runnext alone: wasm has no sysmon, so runqput does not use runnext
+// (haveSysmon).
+func laplaceDrainGlobal(pp *p) {
+	if sched.runq.empty() {
+		return
+	}
+	l := uint32(len(pp.runq))
+	lock(&sched.lock)
+	for !sched.runq.empty() && pp.runqtail-pp.runqhead < l {
+		pp.runq[pp.runqtail%l].set(sched.runq.pop())
+		pp.runqtail++
+	}
+	unlock(&sched.lock)
+}
+
+// laplaceSchedNext lets the host choose the goroutine to run next among those from
+// h to t in the local runq, and moves it to the head of the runq.
+func laplaceSchedNext(pp *p, h, t uint32) {
+	n := t - h
+	if n < 2 {
+		return
+	}
+	l := uint32(len(pp.runq))
+	for i := range n {
+		laplaceRunnableGoids[i] = pp.runq[(h+i)%l].ptr().goid
+	}
+	goid := laplace_sched_next(unsafe.Pointer(&laplaceRunnableGoids[0]), n)
+	for i := range n {
+		if laplaceRunnableGoids[i] != goid {
+			continue
+		}
+		// Shift the others back one by one instead of swapping, to keep their
+		// order. A swap would make the first one next time differ from Go's own
+		// choice.
+		chosen := pp.runq[(h+i)%l]
+		for j := i; j > 0; j-- {
+			pp.runq[(h+j)%l] = pp.runq[(h+j-1)%l]
+		}
+		pp.runq[h%l] = chosen
+		return
+	}
+	throw("laplace: the host chose a goroutine that is not runnable")
+}

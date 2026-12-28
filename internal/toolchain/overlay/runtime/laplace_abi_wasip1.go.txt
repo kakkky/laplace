@@ -1,0 +1,14 @@
+package runtime
+
+import "unsafe"
+
+// This file holds the functions imported from the host module "laplace" (the
+// laplace ABI). Their names, parameter types and result types must match
+// internal/simulator/abi.go. This file is only in test binaries built by laplace,
+// so the host always has the module "laplace".
+
+// laplace_sched_next passes the IDs of the runnable goroutines (runnableLen of them
+// at runnableGoids) and asks the host for the ID of the goroutine to run next.
+//
+//go:wasmimport laplace sched_next
+func laplace_sched_next(runnableGoids unsafe.Pointer, runnableLen uint32) uint64

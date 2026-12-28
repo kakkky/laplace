@@ -70,6 +70,10 @@ func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
 		s.Close(ctx)
 		return nil, err
 	}
+	if err := registerABI(ctx, s.runtime); err != nil {
+		s.Close(ctx)
+		return nil, err
+	}
 	compiledModule, err := s.runtime.CompileModule(ctx, wasm)
 	if err != nil {
 		s.Close(ctx)
@@ -85,7 +89,10 @@ func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
 type RunOptions struct {
 	// Seed decides the randomness the test binary reads: runs with the same
 	// options behave the same.
-	Seed        uint64
+	Seed uint64
+	// Strategy names the search strategy that chooses the goroutine to run
+	// next: "random" (the default when empty) or "fifo".
+	Strategy    string
 	RunPattern  string // -test.run: regexp of the tests to run
 	ListPattern string // -test.list: regexp of the tests to list without running
 	Verbose     bool   // -test.v
@@ -95,7 +102,7 @@ type RunOptions struct {
 // stopped (trapped) before exiting with a code; the Result then holds the
 // output up to that point.
 func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
-	w := newSimulatedWorld(opts.Seed)
+	w := newSimulatedWorld(worldOptions{seed: opts.Seed, strategy: opts.Strategy})
 	cfg := s.moduleConfig(opts).
 		WithStdout(&w.out).
 		WithStderr(&w.out).
@@ -104,7 +111,7 @@ func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
 		WithNanotime(w.clock.nanotime, clockResolution).
 		WithNanosleep(w.clock.nanosleep).
 		WithOsyield(w.clock.osyield)
-	instance, err := s.runtime.InstantiateModule(ctx, s.compiledModule, cfg)
+	instance, err := s.runtime.InstantiateModule(contextWithWorld(ctx, w), s.compiledModule, cfg)
 	if instance != nil {
 		instance.Close(ctx)
 	}

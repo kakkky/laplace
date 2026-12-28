@@ -171,8 +171,8 @@ func TestRun_WithCache(t *testing.T) {
 
 // TestRun_WithSeed checks by Result.Fingerprint that RunOptions.Seed decides the
 // run: the same Seed gives the same fingerprint however many times it runs, and
-// another Seed changes the guest's randomness (the order of map iteration) or
-// clock (time.Now), and so the fingerprint.
+// another Seed changes the guest's randomness (the order of map iteration),
+// clock (time.Now) or the order goroutines run in, and so the fingerprint.
 func TestRun_WithSeed(t *testing.T) {
 	const (
 		mapOrderDecl = `func TestA(t *testing.T) {
@@ -183,6 +183,16 @@ func TestRun_WithSeed(t *testing.T) {
 		}`
 		nowDecl   = `func TestA(t *testing.T) { t.Log(time.Now()) }`
 		sleepDecl = `func TestA(t *testing.T) { time.Sleep(time.Second) }`
+		// goroutineOrderDecl logs the numbers of goroutines in the order they ran.
+		goroutineOrderDecl = `func TestA(t *testing.T) {
+			ch := make(chan int, 8)
+			for i := range 8 {
+				go func() { ch <- i }()
+			}
+			for range 8 {
+				t.Log(<-ch)
+			}
+		}`
 	)
 	for _, tt := range []struct {
 		name     string
@@ -227,6 +237,20 @@ func TestRun_WithSeed(t *testing.T) {
 			seed2:             7,
 			assertFingerprint: assert.Equal,
 		},
+		{
+			name:              "goroutine order with the same seed",
+			testDecl:          goroutineOrderDecl,
+			seed1:             7,
+			seed2:             7,
+			assertFingerprint: assert.Equal,
+		},
+		{
+			name:              "goroutine order with different seeds",
+			testDecl:          goroutineOrderDecl,
+			seed1:             7,
+			seed2:             8,
+			assertFingerprint: assert.NotEqual,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -252,6 +276,92 @@ func TestRun_WithSeed(t *testing.T) {
 	}
 }
 
+// TestRun_WithSchedStrategy checks whether the strategy of RunOptions.Strategy finds,
+// among seeds 0 to 99, a failure of a test that depends on the order goroutines run
+// in. The test never fails with fifo (the order of plain Go), but random finds a
+// failing seed, and running that seed again replays the same run (the same
+// fingerprint).
+func TestRun_WithSchedStrategy(t *testing.T) {
+	const (
+		seeds = 100
+		// orderDecl records the order goroutines ran in and fails only when it is
+		// a, b, c. They start in the order c, b, a, so running them in the order
+		// they started (FIFO) gives cba and does not fail.
+		orderDecl = `func TestA(t *testing.T) {
+			var (
+				mu    sync.Mutex
+				order string
+				wg    sync.WaitGroup
+			)
+			run := func(name string) {
+				defer wg.Done()
+				mu.Lock()
+				order += name
+				mu.Unlock()
+			}
+			wg.Add(3)
+			go run("c")
+			go run("b")
+			go run("a")
+			wg.Wait()
+			if order == "abc" {
+				t.Fatalf("goroutines ran in the order %s", order)
+			}
+		}`
+	)
+	for _, tt := range []struct {
+		name     string
+		strategy string
+		testDecl string
+		// wantFailed is whether the test should fail with any of seeds 0 to 99.
+		wantFailed bool
+	}{
+		{
+			name:       "fifo: goroutines run in the order a, b, c",
+			strategy:   schedStrategyFIFO,
+			testDecl:   orderDecl,
+			wantFailed: false,
+		},
+		{
+			name:       "random: goroutines run in the order a, b, c",
+			strategy:   schedStrategyRandom,
+			testDecl:   orderDecl,
+			wantFailed: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			wasm, _ := buildTestWasm(t, tt.testDecl)
+			sim, err := New(ctx, wasm, Config{})
+			require.NoError(t, err)
+			t.Cleanup(func() { sim.Close(ctx) })
+
+			// failed is the run of the first failing seed, or nil if none fails.
+			var (
+				failed     *Result
+				failedSeed uint64
+			)
+			for seed := range uint64(seeds) {
+				res, err := sim.Run(ctx, RunOptions{Seed: seed, Strategy: tt.strategy})
+				require.NoError(t, err)
+				if res.Status == StatusFailed {
+					failed, failedSeed = &res, seed
+					break
+				}
+			}
+			require.Equal(t, tt.wantFailed, failed != nil)
+			if failed == nil {
+				return
+			}
+
+			replayed, err := sim.Run(ctx, RunOptions{Seed: failedSeed, Strategy: tt.strategy})
+			require.NoError(t, err)
+			assert.Equal(t, StatusFailed, replayed.Status)
+			assert.Equal(t, failed.Fingerprint, replayed.Fingerprint)
+		})
+	}
+}
+
 // buildTestWasm builds for wasip1 the tests of a package with the single test
 // function declaration testDecl.
 func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) {
@@ -262,6 +372,7 @@ func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) 
 			`import (`,
 			`	"os"`,
 			`	"runtime"`,
+			`	"sync"`,
 			`	"testing"`,
 			`	"time"`,
 			`)`,
@@ -269,6 +380,7 @@ func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) 
 			`var (`,
 			`	_ = os.Getenv`,
 			`	_ = runtime.Gosched`,
+			`	_ sync.Mutex`,
 			`	_ = time.Now`,
 			`)`,
 			testDecl,
