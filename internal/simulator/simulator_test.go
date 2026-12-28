@@ -103,6 +103,23 @@ func TestRun(t *testing.T) {
 			}`,
 			wantStatus: StatusPassed,
 		},
+		{
+			// After signal.Notify, the runtime on wasip1 waits for signals by
+			// spinning on sched_yield instead of sleeping in poll_oneoff. Unless
+			// the clock advances on reads or on sched_yield, the timer never
+			// fires and the test hangs.
+			name: "wait for a signal until a timer fires",
+			testDecl: `func TestA(t *testing.T) {
+				c := make(chan os.Signal, 1)
+				signal.Notify(c, os.Interrupt)
+				select {
+				case <-c:
+					t.Fatal("got a signal")
+				case <-time.After(time.Second):
+				}
+			}`,
+			wantStatus: StatusPassed,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for k, v := range tt.env {
@@ -183,6 +200,21 @@ func TestRun_WithSeed(t *testing.T) {
 		}`
 		nowDecl   = `func TestA(t *testing.T) { t.Log(time.Now()) }`
 		sleepDecl = `func TestA(t *testing.T) { time.Sleep(time.Second) }`
+		// timersDecl logs the numbers of goroutines that sleep for different
+		// durations in the order they wake up. sched_next decides the order of
+		// goroutines that wake up at the same time.
+		timersDecl = `func TestA(t *testing.T) {
+			ch := make(chan int, 8)
+			for i := range 8 {
+				go func() {
+					time.Sleep(time.Duration(i%3) * time.Millisecond)
+					ch <- i
+				}()
+			}
+			for range 8 {
+				t.Log(<-ch)
+			}
+		}`
 		// goroutineOrderDecl logs the numbers of goroutines in the order they ran.
 		goroutineOrderDecl = `func TestA(t *testing.T) {
 			ch := make(chan int, 8)
@@ -236,6 +268,20 @@ func TestRun_WithSeed(t *testing.T) {
 			seed1:             7,
 			seed2:             7,
 			assertFingerprint: assert.Equal,
+		},
+		{
+			name:              "timers with the same seed",
+			testDecl:          timersDecl,
+			seed1:             7,
+			seed2:             7,
+			assertFingerprint: assert.Equal,
+		},
+		{
+			name:              "timers with different seeds",
+			testDecl:          timersDecl,
+			seed1:             7,
+			seed2:             8,
+			assertFingerprint: assert.NotEqual,
 		},
 		{
 			name:              "goroutine order with the same seed",
@@ -371,6 +417,7 @@ func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) 
 			`package m`,
 			`import (`,
 			`	"os"`,
+			`	"os/signal"`,
 			`	"runtime"`,
 			`	"sync"`,
 			`	"testing"`,
@@ -379,6 +426,7 @@ func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) 
 			`// so that it compiles if testDecl does not use these packages`,
 			`var (`,
 			`	_ = os.Getenv`,
+			`	_ = signal.Notify`,
 			`	_ = runtime.Gosched`,
 			`	_ sync.Mutex`,
 			`	_ = time.Now`,
