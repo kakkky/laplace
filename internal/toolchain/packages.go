@@ -21,7 +21,7 @@ type Package struct {
 // why when they are built.
 func (t *Toolchain) ListPackages(patterns []string) ([]Package, error) {
 	cmd := t.wasip1GoCmd(append([]string{"list", "-e", "-json=ImportPath,Dir"}, patterns...)...)
-	out, err := cmdOutput(cmd)
+	out, err := runCmd(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
@@ -98,7 +98,7 @@ type depPackage struct {
 // library and the main package that go test generates (.test), and lists a
 // package recompiled for the tests ("p [p.test]") as p, in place of p.
 func listDeps(newCmd func(...string) *exec.Cmd, importPath string) ([]depPackage, error) {
-	out, err := cmdOutput(newCmd("list", "-e", "-deps", "-test", "-json=ImportPath,Standard,GoFiles,CgoFiles", importPath))
+	out, err := runCmd(newCmd("list", "-e", "-deps", "-test", "-json=ImportPath,Standard,GoFiles,CgoFiles", importPath))
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}

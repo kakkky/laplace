@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/kakkky/laplace/internal/pkg/errs"
@@ -43,24 +42,20 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	}
 
 	cmd := t.wasip1GoCmd("test", "-c", "-overlay", overlayPath, "-o", wasmPath, importPath)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		// Whether the go command ran and exited with a non-zero code.
-		exited := errors.As(err, new(*exec.ExitError))
-		msg := string(bytes.TrimSpace(stderr.Bytes()))
-		switch {
-		case exited && bytes.Contains(stdout.Bytes(), []byte("[setup failed]")):
-			// When loading the package fails, the go command prints
-			// "FAIL\t<package> [setup failed]" to stdout, as go test does.
-			return nil, ErrSetupFailed.With(msg)
-		case exited:
-			return nil, ErrBuildFailed.With(msg)
-		default:
+	if _, err := runCmd(cmd); err != nil {
+		var cmdErr *cmdError
+		if !errors.As(err, &cmdErr) {
 			// The build was never attempted, for example because the go
 			// command could not start.
 			return nil, fmt.Errorf("go test -c %s: %w", importPath, err)
 		}
+		msg := string(bytes.TrimSpace(cmdErr.stderr))
+		if bytes.Contains(cmdErr.stdout, []byte("[setup failed]")) {
+			// When loading the package fails, the go command prints
+			// "FAIL\t<package> [setup failed]" to stdout, as go test does.
+			return nil, ErrSetupFailed.With(msg)
+		}
+		return nil, ErrBuildFailed.With(msg)
 	}
 	wasm, err = os.ReadFile(wasmPath)
 	switch {

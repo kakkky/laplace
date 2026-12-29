@@ -25,6 +25,14 @@ type Toolchain struct {
 	cacheDir string
 }
 
+// cmdError reports that a command exited with a non-zero code. Its message
+// includes the stderr of the command.
+type cmdError struct {
+	err    error // *exec.ExitError
+	stdout []byte
+	stderr []byte
+}
+
 // New locates the Go installation whose go command runs in workDir.
 func New(workDir string) (*Toolchain, error) {
 	workDir, err := filepath.Abs(workDir)
@@ -33,7 +41,7 @@ func New(workDir string) (*Toolchain, error) {
 	}
 	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION")
 	cmd.Dir = workDir
-	out, err := cmdOutput(cmd)
+	out, err := runCmd(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
@@ -73,16 +81,22 @@ func (t *Toolchain) wasip1GoCmd(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// cmdOutput runs cmd and returns its stdout. On failure, the error includes
-// its stderr.
-func cmdOutput(cmd *exec.Cmd) ([]byte, error) {
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("%w\n%s", err, bytes.TrimSpace(exitErr.Stderr))
+func (e *cmdError) Error() string {
+	return fmt.Sprintf("%v\n%s", e.err, bytes.TrimSpace(e.stderr))
+}
+
+func (e *cmdError) Unwrap() error { return e.err }
+
+// runCmd runs cmd and returns its stdout. If cmd exits with a non-zero code,
+// the error is a *cmdError, which holds the stdout and stderr of cmd.
+func runCmd(cmd *exec.Cmd) (stdout []byte, err error) {
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	if err := cmd.Run(); err != nil {
+		if errors.As(err, new(*exec.ExitError)) {
+			return nil, &cmdError{err: err, stdout: outBuf.Bytes(), stderr: errBuf.Bytes()}
 		}
 		return nil, err
 	}
-	return out, nil
+	return outBuf.Bytes(), nil
 }
