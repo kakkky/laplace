@@ -1,0 +1,92 @@
+package wasm
+
+import (
+	"cmd/compile/internal/ssa"
+	"cmd/compile/internal/ssagen"
+	"cmd/internal/obj/wasm"
+)
+
+// This file works around wazero (up to v1.12.0, arm64 and amd64) miscompiling
+// comparisons of the result of an i64.and with 0. wazero lowers such a
+// comparison to a flag-setting AND without swapping the operands when 0 is on
+// the left, and on arm64 the AND clears the carry flag that unsigned
+// conditions read. Go code such as "flags&mask > 0" then takes the wrong
+// branch. Only equality and signed comparisons with 0 on the right are lowered
+// correctly, so ordered comparisons with 0 are rewritten into those.
+
+// laplaceIsCompareAndZero reports whether v is an ordered comparison of the
+// result of an i64.and with the constant 0, on either side, to be emitted by
+// laplaceEmitCompareAndZero instead. wazero miscompiles only comparisons with
+// the result of an i64.and, and handles equality correctly, so others are left
+// as they are.
+func laplaceIsCompareAndZero(v *ssa.Value) bool {
+	switch v.Op {
+	case ssa.OpWasmI64LtS, ssa.OpWasmI64GtS, ssa.OpWasmI64LeS, ssa.OpWasmI64GeS,
+		ssa.OpWasmI64LtU, ssa.OpWasmI64GtU, ssa.OpWasmI64LeU, ssa.OpWasmI64GeU:
+	default:
+		return false
+	}
+	x, zero := v.Args[0], v.Args[1]
+	if laplaceIsZero(x) {
+		x, zero = zero, x
+	}
+	return laplaceIsZero(zero) && x.Op == ssa.OpWasmI64And
+}
+
+// laplaceEmitCompareAndZero emits v, for which laplaceIsCompareAndZero reported
+// true, as instructions wazero compiles correctly: as x op 0 with 0 on the
+// right, a signed comparison as it is and an unsigned one as an equality or a
+// constant (an unsigned x is never negative, so x > 0 is x != 0).
+func laplaceEmitCompareAndZero(s *ssagen.State, v *ssa.Value) {
+	x, zero, op := v.Args[0], v.Args[1], v.Op
+	if laplaceIsZero(x) {
+		// 0 op x is x op' 0 with op' the mirrored comparison.
+		x, zero = zero, x
+		switch op {
+		case ssa.OpWasmI64LtS:
+			op = ssa.OpWasmI64GtS
+		case ssa.OpWasmI64GtS:
+			op = ssa.OpWasmI64LtS
+		case ssa.OpWasmI64LeS:
+			op = ssa.OpWasmI64GeS
+		case ssa.OpWasmI64GeS:
+			op = ssa.OpWasmI64LeS
+		case ssa.OpWasmI64LtU:
+			op = ssa.OpWasmI64GtU
+		case ssa.OpWasmI64GtU:
+			op = ssa.OpWasmI64LtU
+		case ssa.OpWasmI64LeU:
+			op = ssa.OpWasmI64GeU
+		case ssa.OpWasmI64GeU:
+			op = ssa.OpWasmI64LeU
+		}
+	}
+	// Both values may be generated where they are used (OnWasmStack), so each
+	// is consumed exactly once, even the 0 that is dropped.
+	getValue64(s, x)
+	getValue64(s, zero)
+	switch op {
+	case ssa.OpWasmI64LtS, ssa.OpWasmI64GtS, ssa.OpWasmI64LeS, ssa.OpWasmI64GeS:
+		s.Prog(op.Asm())
+	case ssa.OpWasmI64GtU: // x != 0
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.AI64Eqz)
+		s.Prog(wasm.AI32Eqz)
+	case ssa.OpWasmI64LeU: // x == 0
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.AI64Eqz)
+	case ssa.OpWasmI64LtU: // false
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.ADrop)
+		i32Const(s, 0)
+	case ssa.OpWasmI64GeU: // true
+		s.Prog(wasm.ADrop)
+		s.Prog(wasm.ADrop)
+		i32Const(s, 1)
+	}
+}
+
+// laplaceIsZero reports whether a is the constant 0.
+func laplaceIsZero(a *ssa.Value) bool {
+	return a.Op == ssa.OpWasmI64Const && a.AuxInt == 0
+}

@@ -9,14 +9,14 @@ import (
 
 // swapGoroot makes under cacheDir a GOROOT to use in place of goroot, and
 // returns its path. It is made of symlinks to goroot, except that the compile
-// in GOTOOLDIR points to compiler. The go command offers no way to choose the
+// in GOTOOLDIR points to compilerPath. The go command offers no way to choose the
 // compiler and always runs the compile in GOTOOLDIR, so the whole GOROOT is
 // swapped. The installation itself is never written to. The GOROOT is reused if
 // it already exists in cacheDir.
-func swapGoroot(goroot, goToolDir, compiler, cacheDir string) (string, error) {
-	// Name the GOROOT by the path of compiler, and reuse it if it exists: another
-	// compiler gives another GOROOT.
-	h := sha256.Sum256([]byte(compiler))
+func swapGoroot(goroot, goToolDir, compilerPath, cacheDir string) (string, error) {
+	// Name the GOROOT by compilerPath, and reuse it if it exists: another compiler
+	// gives another GOROOT.
+	h := sha256.Sum256([]byte(compilerPath))
 	name := "goroot-" + hex.EncodeToString(h[:8])
 	swapped := filepath.Join(cacheDir, name)
 	if _, err := os.Stat(swapped); err == nil {
@@ -67,11 +67,11 @@ func swapGoroot(goroot, goToolDir, compiler, cacheDir string) (string, error) {
 		return "", err
 	}
 
-	// In GOTOOLDIR: link all but compile, and point compile to compiler.
+	// In GOTOOLDIR: link all but compile, and point compile to compilerPath.
 	if err := linkEntries(goToolDir, swappedGoToolDir, "compile"); err != nil {
 		return "", err
 	}
-	if err := os.Symlink(compiler, swappedCompile); err != nil {
+	if err := os.Symlink(compilerPath, swappedCompile); err != nil {
 		return "", err
 	}
 

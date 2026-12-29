@@ -15,13 +15,15 @@ import (
 // GOTOOLCHAIN.
 type Toolchain struct {
 	goVersion string
-	goroot    string
+	// goroot is the GOROOT of go commands: New makes it a GOROOT whose compiler is
+	// swapped for the patched one (swapGoroot).
+	goroot string
+	// goCache is the GOCACHE for goroot only.
+	goCache string
 	// workDir is the working directory of go commands; package patterns and
 	// go.mod are resolved relative to it.
 	workDir string
-	// cacheDir is where overlays are kept. It is empty if there is no user
-	// cache directory, and then each build writes its overlay to a temporary
-	// directory.
+	// cacheDir is where overlays and the patched compiler are kept.
 	cacheDir string
 }
 
@@ -31,25 +33,41 @@ func New(workDir string) (*Toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION")
+	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION", "GOTOOLDIR")
 	cmd.Dir = workDir
 	out, err := runCmd(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
-	var env struct{ GOROOT, GOVERSION string }
+	var env struct{ GOROOT, GOVERSION, GOTOOLDIR string }
 	if err := json.Unmarshal(out, &env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
-	var cacheDir string
-	if base, err := os.UserCacheDir(); err == nil {
-		cacheDir = filepath.Join(base, "laplace")
+	// Without a user cache directory (as without $HOME), keep the cache in the
+	// temporary directory and reuse it from there.
+	base, err := os.UserCacheDir()
+	if err != nil {
+		base = os.TempDir()
+	}
+	cacheDir := filepath.Join(base, "laplace")
+	compilerPath, err := buildCompiler(env.GOROOT, cacheDir)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: %w", err)
+	}
+	goroot, err := swapGoroot(env.GOROOT, env.GOTOOLDIR, compilerPath, cacheDir)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: %w", err)
 	}
 	return &Toolchain{
 		goVersion: env.GOVERSION,
-		goroot:    env.GOROOT,
-		workDir:   workDir,
-		cacheDir:  cacheDir,
+		goroot:    goroot,
+		// The patched compiler reports the same version as the original one, so
+		// the go command cannot tell their results apart in the build cache.
+		// Without a cache of its own, the results of the original compiler
+		// would be used as they are.
+		goCache:  goroot + "-gocache",
+		workDir:  workDir,
+		cacheDir: cacheDir,
 	}, nil
 }
 
@@ -62,7 +80,10 @@ func (t *Toolchain) goCmd(args ...string) *exec.Cmd {
 	cmd.Dir = t.workDir
 	// Without GOTOOLCHAIN=local, the go command could switch to another Go
 	// version following the go.mod in workDir, and differ from what New found.
-	cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local")
+	// GOROOT is set so that the swapped GOROOT is used even if the GOROOT in the
+	// environment points to the installation.
+	cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local", "GOROOT="+t.goroot)
+	cmd.Env = append(cmd.Env, "GOCACHE="+t.goCache)
 	return cmd
 }
 

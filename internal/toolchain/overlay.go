@@ -2,7 +2,8 @@
 // they are made: the changes are applied to $GOROOT/src and handed to go build
 // -overlay, never written into the installation itself.
 //
-// The changes to the standard library live under overlay/stdpkg, laid out like
+// The changes live under overlay/stdpkg (to the standard library, built into
+// test binaries) and overlay/compiler (to the compiler), each laid out like
 // $GOROOT/src. A file ending in .txt is added at its path without the suffix,
 // and a file ending in .diff is a unified diff to the existing file at its path
 // without the suffix.
@@ -53,6 +54,17 @@ type hunk struct {
 // -overlay takes, and returns the path of the overlay.json.
 func overlayStdPkg(goroot, dir string) (string, error) {
 	files, err := patchedFiles(goroot, "overlay/stdpkg")
+	if err != nil {
+		return "", err
+	}
+	return writeOverlay(goroot, files, dir)
+}
+
+// overlayCompiler applies the changes to the compiler under overlay/compiler to
+// goroot/src, puts the result under dir in the form go build -overlay takes,
+// and returns the path of the overlay.json.
+func overlayCompiler(goroot, dir string) (string, error) {
+	files, err := patchedFiles(goroot, "overlay/compiler")
 	if err != nil {
 		return "", err
 	}

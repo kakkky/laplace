@@ -2,10 +2,13 @@ package toolchain
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/kakkky/laplace/internal/pkg/errs"
@@ -32,11 +35,7 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	defer os.RemoveAll(tmpDir)
 	wasmPath := filepath.Join(tmpDir, "test.wasm")
 
-	overlayDir := t.cacheDir
-	if overlayDir == "" {
-		overlayDir = tmpDir
-	}
-	overlayPath, err := overlayStdPkg(t.goroot, overlayDir)
+	overlayPath, err := overlayStdPkg(t.goroot, t.cacheDir)
 	if err != nil {
 		return nil, fmt.Errorf("overlay: %w", err)
 	}
@@ -69,4 +68,41 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	default:
 		return nil, err
 	}
+}
+
+// buildCompiler builds cmd/compile with the changes under overlay/compiler and
+// returns the path of the executable, which is put under cacheDir. The compiler
+// is reused if it already exists in cacheDir.
+func buildCompiler(goroot, cacheDir string) (compilerPath string, err error) {
+	overlayPath, err := overlayCompiler(goroot, cacheDir)
+	if err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	// The path of the overlay.json depends on the changes and GOROOT, so either
+	// changing gives another compiler.
+	h := sha256.Sum256([]byte(overlayPath))
+	compilerPath = filepath.Join(cacheDir, "compiler-"+hex.EncodeToString(h[:8]), "compile")
+	if _, err := os.Stat(compilerPath); err == nil {
+		return compilerPath, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(compilerPath), 0o755); err != nil {
+		return "", err
+	}
+	// Build into a temporary file and rename it into place, so that laplace
+	// processes running at the same time never see a half-written compiler.
+	f, err := os.CreateTemp(filepath.Dir(compilerPath), "compile.tmp-")
+	if err != nil {
+		return "", err
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	cmd := exec.Command(filepath.Join(goroot, "bin", "go"), "build", "-overlay", overlayPath, "-o", f.Name(), "cmd/compile")
+	// Run outside any module, so that the go.mod or go.work of the user's module
+	// does not get in the way.
+	cmd.Dir = cacheDir
+	cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local", "GOROOT="+goroot)
+	if _, err := runCmd(cmd); err != nil {
+		return "", fmt.Errorf("go build cmd/compile: %w", err)
+	}
+	return compilerPath, os.Rename(f.Name(), compilerPath)
 }
