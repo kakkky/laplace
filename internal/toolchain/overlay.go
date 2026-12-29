@@ -30,12 +30,10 @@ import (
 	"strings"
 )
 
+// embeddedOverlay is overlay/, embedded in laplace.
+//
 //go:embed overlay
 var embeddedOverlay embed.FS
-
-// overlayFS is the file system holding overlay/. It is an fs.FS so that tests
-// can replace it.
-var overlayFS fs.FS = embeddedOverlay
 
 // overlayJSON is the form of the overlay.json given to go build -overlay.
 type overlayJSON struct {
@@ -66,11 +64,11 @@ func overlayStdPkg(goroot, dir string) (string, error) {
 func patchedFiles(goroot, patchDir string) (map[string][]byte, error) {
 	srcDir := filepath.Join(goroot, "src")
 	files := map[string][]byte{}
-	err := fs.WalkDir(overlayFS, patchDir, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(embeddedOverlay, patchDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		b, err := fs.ReadFile(overlayFS, p)
+		b, err := fs.ReadFile(embeddedOverlay, p)
 		if err != nil {
 			return err
 		}

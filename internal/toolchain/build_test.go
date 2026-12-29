@@ -82,6 +82,10 @@ func TestBuildPackageTest(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantWasm {
 				assert.True(t, bytes.HasPrefix(wasm, []byte("\x00asm")), "not a wasm module")
+				// The runtime under overlay/stdpkg imports laplace.sched_next, so the
+				// import shows that the overlay applied. A wasm import is a module
+				// name and a function name, each prefixed with its length.
+				assert.True(t, bytes.Contains(wasm, []byte("\x07laplace\x0asched_next")), "no import of laplace.sched_next")
 			} else {
 				assert.Nil(t, wasm)
 			}
