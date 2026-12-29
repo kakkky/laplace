@@ -37,7 +37,7 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	if overlayDir == "" {
 		overlayDir = tmpDir
 	}
-	overlayPath, err := t.overlay(overlayDir)
+	overlayPath, err := overlayStdPkg(t.goroot, overlayDir)
 	if err != nil {
 		return nil, fmt.Errorf("overlay: %w", err)
 	}

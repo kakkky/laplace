@@ -26,7 +26,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "adds a .txt file",
 			overlay: map[string][]string{
-				"p/q.go.txt": {
+				"stdpkg/p/q.go.txt": {
 					`package p`,
 				},
 			},
@@ -39,7 +39,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "applies a .diff by context, not by line numbers",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`--- a/p.go`,
 					`+++ b/p.go`,
 					`@@ -1,3 +1,4 @@`,
@@ -78,7 +78,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "applies hunks in order",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1 +1 @@`,
 					`-a`,
 					`+A`,
@@ -103,7 +103,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "takes an empty line as empty context",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1,3 +1,3 @@`,
 					` a`,
 					``,
@@ -127,7 +127,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "matches only at a line boundary",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -2 +2 @@`,
 					`-x`,
 					`+z`,
@@ -147,7 +147,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "context matches more than once",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1 +1,2 @@`,
 					` x`,
 					`+y`,
@@ -164,7 +164,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "context matches twice, overlapping",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1,2 +1,3 @@`,
 					` x`,
 					` x`,
@@ -181,7 +181,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "context does not match",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1 +1,2 @@`,
 					` z`,
 					`+y`,
@@ -196,7 +196,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "no hunks",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`--- a/p.go`,
 					`+++ b/p.go`,
 				},
@@ -209,7 +209,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "unexpected line in diff",
 			overlay: map[string][]string{
-				"p/p.go.diff": {
+				"stdpkg/p/p.go.diff": {
 					`@@ -1 +1 @@`,
 					`?a`,
 				},
@@ -222,7 +222,7 @@ func TestOverlay(t *testing.T) {
 		{
 			name: "unexpected file",
 			overlay: map[string][]string{
-				"p/p.go.orig": {
+				"stdpkg/p/p.go.orig": {
 					`a`,
 				},
 			},
@@ -241,9 +241,8 @@ func TestOverlay(t *testing.T) {
 			srcDir := filepath.Join(goroot, "src")
 			require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "p"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(srcDir, "p", "p.go"), []byte(joinLines(tt.src)), 0o644))
-			tc := &Toolchain{goroot: goroot}
 
-			overlayPath, err := tc.overlay(t.TempDir())
+			overlayPath, err := overlayStdPkg(goroot, t.TempDir())
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)

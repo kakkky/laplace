@@ -2,9 +2,10 @@
 // they are made: the changes are applied to $GOROOT/src and handed to go build
 // -overlay, never written into the installation itself.
 //
-// The changes live under overlay/, laid out like $GOROOT/src. A file ending in
-// .txt is added at its path without the suffix, and a file ending in .diff is
-// a unified diff to the existing file at its path without the suffix.
+// The changes to the standard library live under overlay/stdpkg, laid out like
+// $GOROOT/src. A file ending in .txt is added at its path without the suffix,
+// and a file ending in .diff is a unified diff to the existing file at its path
+// without the suffix.
 //
 // A diff is applied by its context, not by its line numbers, so that it keeps
 // applying across Go releases as long as the lines around a change are
@@ -49,23 +50,23 @@ type hunk struct {
 	old, new string
 }
 
-// overlay applies the changes under overlay/ to the $GOROOT/src of t, puts the
-// result under dir in the form go build -overlay takes, and returns the path of
-// the overlay.json.
-func (t *Toolchain) overlay(dir string) (string, error) {
-	files, err := t.patchedSources()
+// overlayStdPkg applies the changes to the standard library under
+// overlay/stdpkg to goroot/src, puts the result under dir in the form go build
+// -overlay takes, and returns the path of the overlay.json.
+func overlayStdPkg(goroot, dir string) (string, error) {
+	files, err := patchedFiles(goroot, "overlay/stdpkg")
 	if err != nil {
 		return "", err
 	}
-	return t.writeOverlay(files, dir)
+	return writeOverlay(goroot, files, dir)
 }
 
-// patchedSources returns the files of $GOROOT/src with the changes under
-// overlay/ applied, keyed by slash-separated path.
-func (t *Toolchain) patchedSources() (map[string][]byte, error) {
-	srcDir := filepath.Join(t.goroot, "src")
+// patchedFiles returns the files of goroot/src with the patches under patchDir
+// applied, keyed by slash-separated path.
+func patchedFiles(goroot, patchDir string) (map[string][]byte, error) {
+	srcDir := filepath.Join(goroot, "src")
 	files := map[string][]byte{}
-	err := fs.WalkDir(overlayFS, "overlay", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(overlayFS, patchDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -75,7 +76,7 @@ func (t *Toolchain) patchedSources() (map[string][]byte, error) {
 		}
 		ext := path.Ext(p)
 		// target is the path to replace, relative to $GOROOT/src.
-		target := strings.TrimSuffix(strings.TrimPrefix(p, "overlay/"), ext)
+		target := strings.TrimSuffix(strings.TrimPrefix(p, patchDir+"/"), ext)
 		switch ext {
 		case ".txt":
 			files[target] = b
@@ -101,12 +102,12 @@ func (t *Toolchain) patchedSources() (map[string][]byte, error) {
 }
 
 // writeOverlay writes files and an overlay.json that puts them in place in
-// $GOROOT/src under dir, and returns the path of the overlay.json. They go into
-// a directory named by files and $GOROOT, which is reused if it already exists.
-func (t *Toolchain) writeOverlay(files map[string][]byte, dir string) (string, error) {
+// goroot/src under dir, and returns the path of the overlay.json. They go into
+// a directory named by files and goroot, which is reused if it already exists.
+func writeOverlay(goroot string, files map[string][]byte, dir string) (string, error) {
 	// overlay.json holds absolute paths into goroot, so goroot is hashed too.
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00", t.goroot)
+	fmt.Fprintf(h, "%s\x00", goroot)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(h, "%s\x00%s\x00", name, files[name])
 	}
@@ -125,7 +126,7 @@ func (t *Toolchain) writeOverlay(files map[string][]byte, dir string) (string, e
 		return "", err
 	}
 	defer os.RemoveAll(tmpDir)
-	srcDir := filepath.Join(t.goroot, "src")
+	srcDir := filepath.Join(goroot, "src")
 	replace := map[string]string{}
 	for name, b := range files {
 		rel := filepath.Join("src", filepath.FromSlash(name))
