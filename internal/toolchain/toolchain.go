@@ -401,15 +401,15 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	}
 
 	cmd := t.wasip1GoCmd("test", "-c", "-overlay", overlayPath, "-o", wasmPath, importPath)
-	if _, err := runCmd(cmd); err != nil {
-		var cmdErr *cmdError
-		if !errors.As(err, &cmdErr) {
+	stdout, err := runCmd(cmd)
+	if err != nil {
+		if !errors.Is(err, errCmdFailed) {
 			// The build was never attempted, for example because the go
 			// command could not start.
 			return nil, fmt.Errorf("go test -c %s: %w", importPath, err)
 		}
-		msg := string(bytes.TrimSpace(cmdErr.stderr))
-		if bytes.Contains(cmdErr.stdout, []byte("[setup failed]")) {
+		msg := err.Error()
+		if bytes.Contains(stdout, []byte("[setup failed]")) {
 			// When loading the package fails, the go command prints
 			// "FAIL\t<package> [setup failed]" to stdout, as go test does.
 			return nil, ErrSetupFailed.With(msg)

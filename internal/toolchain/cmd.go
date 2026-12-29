@@ -3,10 +3,15 @@ package toolchain
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/kakkky/laplace/internal/pkg/errs"
 )
+
+// errCmdFailed reports that a command exited with a non-zero code. Its message
+// is the stderr of the command.
+var errCmdFailed = errs.New("command failed")
 
 // goCmd returns the go command of this installation.
 func (t *Toolchain) goCmd(args ...string) *exec.Cmd {
@@ -28,28 +33,19 @@ func (t *Toolchain) wasip1GoCmd(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// cmdError reports that a command exited with a non-zero code. Its message
-// includes the stderr of the command.
-type cmdError struct {
-	err    error // *exec.ExitError
-	stdout []byte
-	stderr []byte
-}
-
-func (e *cmdError) Error() string {
-	return fmt.Sprintf("%v\n%s", e.err, bytes.TrimSpace(e.stderr))
-}
-
-func (e *cmdError) Unwrap() error { return e.err }
-
-// runCmd runs cmd and returns its stdout. If cmd exits with a non-zero code,
-// the error is a *cmdError, which holds the stdout and stderr of cmd.
+// runCmd runs cmd and returns its stdout. If cmd exits with a non-zero code, it
+// returns the stdout and an errCmdFailed error, whose message is the stderr, or
+// "exit status N" if the stderr is empty.
 func runCmd(cmd *exec.Cmd) (stdout []byte, err error) {
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
 	if err := cmd.Run(); err != nil {
 		if errors.As(err, new(*exec.ExitError)) {
-			return nil, &cmdError{err: err, stdout: outBuf.Bytes(), stderr: errBuf.Bytes()}
+			msg := string(bytes.TrimSpace(errBuf.Bytes()))
+			if msg == "" {
+				msg = err.Error()
+			}
+			return outBuf.Bytes(), errCmdFailed.With(msg)
 		}
 		return nil, err
 	}
