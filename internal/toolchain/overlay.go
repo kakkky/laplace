@@ -49,28 +49,6 @@ type hunk struct {
 	old, new string
 }
 
-// overlayStdPkg applies the changes to the standard library under
-// overlay/stdpkg to goroot/src, puts the result under dir in the form go build
-// -overlay takes, and returns the path of the overlay.json.
-func overlayStdPkg(goroot, dir string) (string, error) {
-	files, err := patchedFiles(goroot, "overlay/stdpkg")
-	if err != nil {
-		return "", err
-	}
-	return writeOverlay(goroot, files, dir)
-}
-
-// overlayCompiler applies the changes to the compiler under overlay/compiler to
-// goroot/src, puts the result under dir in the form go build -overlay takes,
-// and returns the path of the overlay.json.
-func overlayCompiler(goroot, dir string) (string, error) {
-	files, err := patchedFiles(goroot, "overlay/compiler")
-	if err != nil {
-		return "", err
-	}
-	return writeOverlay(goroot, files, dir)
-}
-
 // patchedFiles returns the files of goroot/src with the patches under patchDir
 // applied, keyed by slash-separated path.
 func patchedFiles(goroot, patchDir string) (map[string][]byte, error) {
