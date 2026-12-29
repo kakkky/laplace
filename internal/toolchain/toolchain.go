@@ -25,14 +25,6 @@ type Toolchain struct {
 	cacheDir string
 }
 
-// cmdError reports that a command exited with a non-zero code. Its message
-// includes the stderr of the command.
-type cmdError struct {
-	err    error // *exec.ExitError
-	stdout []byte
-	stderr []byte
-}
-
 // New locates the Go installation whose go command runs in workDir.
 func New(workDir string) (*Toolchain, error) {
 	workDir, err := filepath.Abs(workDir)
@@ -79,6 +71,14 @@ func (t *Toolchain) wasip1GoCmd(args ...string) *exec.Cmd {
 	cmd := t.goCmd(args...)
 	cmd.Env = append(cmd.Env, "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
 	return cmd
+}
+
+// cmdError reports that a command exited with a non-zero code. Its message
+// includes the stderr of the command.
+type cmdError struct {
+	err    error // *exec.ExitError
+	stdout []byte
+	stderr []byte
 }
 
 func (e *cmdError) Error() string {
