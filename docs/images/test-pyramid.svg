@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 452" font-family="'Noto Sans JP', 'Hiragino Sans', -apple-system, BlinkMacSystemFont, sans-serif">
+  <style>
+    .page { fill: #ffffff; }
+    .frame { fill: #fafbfc; stroke: #e4e7ec; }
+    .title { fill: #1f2937; font-size: 15px; font-weight: 700; }
+    .h { fill: #1f2937; font-size: 14.5px; font-weight: 700; }
+    .hs { fill: #4b5563; font-size: 12px; }
+    .ch { fill: #1f2937; font-size: 13.5px; font-weight: 700; }
+    .sub { fill: #4b5563; font-size: 12px; }
+    .axis { fill: #6b7280; font-size: 12px; }
+    .axisline { stroke: #9ca3af; fill: none; }
+    .axishead { fill: #9ca3af; }
+    .card { fill: #ffffff; stroke: #e1e5ea; }
+    .pill { fill: #f6f7f9; stroke: #d6dbe2; }
+    .pilltext { fill: #374151; font-size: 11px; }
+    .dash { stroke: #b6bec8; fill: none; }
+    .sys { fill: #f4f0fd; stroke: #7c5cd6; }
+    .int { fill: #eef1fd; stroke: #4f63d2; }
+    .com { fill: #eaf6f2; stroke: #15876f; }
+    .i-sys { stroke: #7c5cd6; fill: none; }
+    .i-int { stroke: #4f63d2; fill: none; }
+    .i-com { stroke: #15876f; fill: none; }
+    .ibg { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .page { fill: #0d1117; }
+      .frame { fill: #11161d; stroke: #2a313c; }
+      .title, .h, .ch { fill: #e6edf3; }
+      .hs, .sub { fill: #9aa4b2; }
+      .axis { fill: #8b949e; }
+      .axisline { stroke: #6e7681; }
+      .axishead { fill: #6e7681; }
+      .card { fill: #161b22; stroke: #30363d; }
+      .pill { fill: #1c2129; stroke: #30363d; }
+      .pilltext { fill: #c9d1d9; }
+      .dash { stroke: #4b5563; }
+      .sys { fill: #221c36; stroke: #a48bf0; }
+      .int { fill: #1a2140; stroke: #8b9cf4; }
+      .com { fill: #12302a; stroke: #4fc8ad; }
+      .i-sys { stroke: #a48bf0; }
+      .i-int { stroke: #8b9cf4; }
+      .i-com { stroke: #4fc8ad; }
+      .ibg { fill: #161b22; }
+    }
+  </style>
+
+  <rect class="page" width="900" height="452"/>
+  <rect class="frame" x="16" y="16" width="868" height="420" rx="16" stroke-width="1"/>
+  <text class="title" x="44" y="54">Test pyramid — more and faster toward the bottom</text>
+
+  <!-- axis -->
+  <path class="axisline" stroke-width="1.4" d="M 56 400 L 56 96"/>
+  <polygon class="axishead" points="56,86 50.5,98 61.5,98"/>
+  <text class="axis" x="42" y="248" text-anchor="middle" transform="rotate(-90 42 248)">up: fewer · slower · closer to users</text>
+
+  <!-- pyramid bands -->
+  <polygon class="sys" stroke-width="1.5" stroke-linejoin="round" points="300,80 363,176 237,176"/>
+  <polygon class="int" stroke-width="1.5" stroke-linejoin="round" points="231.75,184 368.25,184 435.2,286 164.8,286"/>
+  <polygon class="com" stroke-width="1.5" stroke-linejoin="round" points="159.6,294 440.4,294 510,400 90,400"/>
+
+  <!-- system label -->
+  <g class="i-sys" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(290 128)">
+    <rect x="0" y="0" width="20" height="16" rx="3"/>
+    <path d="M4.5 5 l3.5 3 -3.5 3"/>
+    <path d="M10 12 h5"/>
+  </g>
+  <text class="h" x="300" y="164" text-anchor="middle">E2E</text>
+
+  <!-- integration label -->
+  <g class="i-int" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(289 208)">
+    <rect x="0" y="2" width="11" height="10" rx="5"/>
+    <rect x="11" y="2" width="11" height="10" rx="5"/>
+    <path d="M7 7 h8"/>
+  </g>
+  <text class="h" x="300" y="248" text-anchor="middle">Integration</text>
+  <text class="hs" x="300" y="268" text-anchor="middle">Boundary · real dependencies</text>
+
+  <!-- component label -->
+  <g class="i-com" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(290 318)">
+    <rect x="0" y="0" width="20" height="20" rx="4"/>
+    <path d="M12.5 4.5 c-2.2 0 -3 1 -3 3 v8"/>
+    <path d="M6.5 10 h6"/>
+  </g>
+  <text class="h" x="300" y="362" text-anchor="middle">Unit</text>
+  <text class="hs" x="300" y="382" text-anchor="middle">Logic · no dependencies</text>
+
+  <!-- connectors -->
+  <path class="dash" stroke-width="1.3" stroke-dasharray="4 4" d="M 352 160 L 560 160"/>
+  <path class="dash" stroke-width="1.3" stroke-dasharray="4 4" d="M 410 248 L 560 248"/>
+  <path class="dash" stroke-width="1.3" stroke-dasharray="4 4" d="M 486 362 L 560 362"/>
+
+  <!-- system card -->
+  <rect class="card" x="560" y="96" width="300" height="88" rx="12" stroke-width="1"/>
+  <text class="ch" x="578" y="122">Behavior users see</text>
+  <text class="sub" x="578" y="143">the CLI run on real tests</text>
+  <rect class="pill" x="578" y="154" width="62" height="20" rx="10"/>
+  <text class="pilltext" x="609" y="168" text-anchor="middle">minutes</text>
+
+  <!-- integration card -->
+  <rect class="card" x="560" y="204" width="300" height="88" rx="12" stroke-width="1"/>
+  <text class="ch" x="578" y="230">Exported entry points</text>
+  <text class="sub" x="578" y="251">representative cases across boundaries</text>
+  <rect class="pill" x="578" y="262" width="92" height="20" rx="10"/>
+  <text class="pilltext" x="624" y="276" text-anchor="middle">deps: real</text>
+  <rect class="pill" x="676" y="262" width="62" height="20" rx="10"/>
+  <text class="pilltext" x="707" y="276" text-anchor="middle">seconds</text>
+
+  <!-- component card -->
+  <rect class="card" x="560" y="314" width="300" height="88" rx="12" stroke-width="1"/>
+  <text class="ch" x="578" y="340">Entry points of units</text>
+  <text class="sub" x="578" y="361">cover branches, boundaries and errors</text>
+  <rect class="pill" x="578" y="372" width="92" height="20" rx="10"/>
+  <text class="pilltext" x="624" y="386" text-anchor="middle">deps: none</text>
+  <rect class="pill" x="676" y="372" width="92" height="20" rx="10"/>
+  <text class="pilltext" x="722" y="386" text-anchor="middle">milliseconds</text>
+</svg>
