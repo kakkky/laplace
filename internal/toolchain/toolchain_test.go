@@ -20,53 +20,38 @@ func TestNew(t *testing.T) {
 		env     map[string]string
 		wantErr string
 	}{
-		{name: "ok"},
-		{name: "go fails", env: map[string]string{"GOTOOLCHAIN": "bogus"}, wantErr: `invalid GOTOOLCHAIN "bogus"`},
-		{name: "go not found", env: map[string]string{"PATH": ""}, wantErr: "executable file not found"},
+		{
+			name: "go on PATH: a toolchain with its Go version",
+		},
+		{
+			name:    "a bogus GOTOOLCHAIN: the error of go",
+			env:     map[string]string{"GOTOOLCHAIN": "bogus"},
+			wantErr: `invalid GOTOOLCHAIN "bogus"`,
+		},
+		{
+			name:    "no go on PATH: an error",
+			env:     map[string]string{"PATH": ""},
+			wantErr: "executable file not found",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}
-			_, err := New(t.TempDir())
+			tc, err := New(t.TempDir())
 			if tt.wantErr == "" {
 				require.NoError(t, err)
+				assert.True(t, strings.HasPrefix(tc.GoVersion(), "go"), "GoVersion() = %q", tc.GoVersion())
 				return
 			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.wantErr)
-		})
-	}
-}
-
-func TestGoVersion(t *testing.T) {
-	tc, err := New(t.TempDir())
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(tc.GoVersion(), "go"), "GoVersion() = %q", tc.GoVersion())
-}
-
-// --- Supported Go versions ---
-
-func TestIsSupportedGoVersion(t *testing.T) {
-	for _, tt := range []struct {
-		goversion string
-		want      bool
-	}{
-		{goversion: "go1.27", want: true},
-		{goversion: "go1.27.1", want: true},
-		{goversion: "go1.26.3", want: false},
-		{goversion: "go1.270", want: false},
-		{goversion: "devel go1.28-abcdef", want: false},
-	} {
-		t.Run(tt.goversion, func(t *testing.T) {
-			assert.Equal(t, tt.want, IsSupportedGoVersion(tt.goversion))
+			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }
 
 // --- Listing packages ---
 
-func TestListPackages(t *testing.T) {
+func TestToolchain_ListPackages(t *testing.T) {
 	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
 		"a/a.go": {"package a"},
 		"b/b.go": {"package b"},
@@ -81,12 +66,28 @@ func TestListPackages(t *testing.T) {
 		patterns []string
 		want     []Package
 	}{
-		{name: "all", patterns: []string{"./..."}, want: []Package{pkgA, pkgB}},
-		{name: "one dir", patterns: []string{"./a"}, want: []Package{pkgA}},
-		{name: "two dirs", patterns: []string{"./a", "./b"}, want: []Package{pkgA, pkgB}},
-		{name: "import path", patterns: []string{"m/..."}, want: []Package{pkgA, pkgB}},
 		{
-			name:     "missing dir",
+			name:     "./...: all the packages",
+			patterns: []string{"./..."},
+			want:     []Package{pkgA, pkgB},
+		},
+		{
+			name:     "a directory: its package",
+			patterns: []string{"./a"},
+			want:     []Package{pkgA},
+		},
+		{
+			name:     "two directories: both packages",
+			patterns: []string{"./a", "./b"},
+			want:     []Package{pkgA, pkgB},
+		},
+		{
+			name:     "an import path pattern: the packages it matches",
+			patterns: []string{"m/..."},
+			want:     []Package{pkgA, pkgB},
+		},
+		{
+			name:     "a missing directory: a package without a directory",
 			patterns: []string{"./nothing"},
 			want:     []Package{{ImportPath: "./nothing"}},
 		},
@@ -101,7 +102,7 @@ func TestListPackages(t *testing.T) {
 
 // --- Dependencies that do not build for wasip1 ---
 
-func TestWasip1IncompatiblePackages(t *testing.T) {
+func TestToolchain_Wasip1IncompatiblePackages(t *testing.T) {
 	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
 		"cg/cg.go": {
 			`package cg`,
@@ -137,14 +138,27 @@ func TestWasip1IncompatiblePackages(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tt := range []struct {
+		name       string
 		importPath string
 		want       []Wasip1IncompatiblePackage
 	}{
-		{importPath: "m/cg", want: []Wasip1IncompatiblePackage{{ImportPath: "m/cg", CgoFiles: []string{"cg.go"}}}},
-		{importPath: "m/usesnative", want: []Wasip1IncompatiblePackage{{ImportPath: "m/native", OtherFiles: []string{"native.go"}}}},
-		{importPath: "m/plain", want: nil},
+		{
+			name:       "a package with cgo: its cgo files",
+			importPath: "m/cg",
+			want:       []Wasip1IncompatiblePackage{{ImportPath: "m/cg", CgoFiles: []string{"cg.go"}}},
+		},
+		{
+			name:       "a dependency left out by a build constraint: its files",
+			importPath: "m/usesnative",
+			want:       []Wasip1IncompatiblePackage{{ImportPath: "m/native", OtherFiles: []string{"native.go"}}},
+		},
+		{
+			name:       "a plain package: none",
+			importPath: "m/plain",
+			want:       nil,
+		},
 	} {
-		t.Run(tt.importPath, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			incompatibles, err := tc.Wasip1IncompatiblePackages(tt.importPath)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, incompatibles)
@@ -154,7 +168,7 @@ func TestWasip1IncompatiblePackages(t *testing.T) {
 
 // --- Building tests ---
 
-func TestBuildPackageTest(t *testing.T) {
+func TestToolchain_BuildPackageTest(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		files    map[string][]string
@@ -166,7 +180,7 @@ func TestBuildPackageTest(t *testing.T) {
 		wantPreemptHook bool
 	}{
 		{
-			name: "with tests",
+			name: "tests: a wasm with the overlay",
 			files: map[string][]string{
 				"a_test.go": {
 					`package m`,
@@ -177,7 +191,7 @@ func TestBuildPackageTest(t *testing.T) {
 			wantWasm: true,
 		},
 		{
-			name: "preempt call",
+			name: "PreemptCall: a wasm that calls the host at function entries",
 			files: map[string][]string{
 				"a_test.go": {
 					`package m`,
@@ -190,7 +204,7 @@ func TestBuildPackageTest(t *testing.T) {
 			wantPreemptHook: true,
 		},
 		{
-			name: "cgo",
+			name: "cgo: build failed",
 			files: map[string][]string{
 				"cgo.go": {
 					`package m`,
@@ -207,7 +221,7 @@ func TestBuildPackageTest(t *testing.T) {
 			wantErr: ErrBuildFailed,
 		},
 		{
-			name: "type error",
+			name: "a type error: build failed",
 			files: map[string][]string{
 				"a_test.go": {
 					`package m`,
@@ -218,7 +232,7 @@ func TestBuildPackageTest(t *testing.T) {
 			wantErr: ErrBuildFailed,
 		},
 		{
-			name: "syntax error",
+			name: "a syntax error: setup failed",
 			files: map[string][]string{
 				"a_test.go": {
 					`package m`,
@@ -228,7 +242,7 @@ func TestBuildPackageTest(t *testing.T) {
 			wantErr: ErrSetupFailed,
 		},
 		{
-			name: "no tests",
+			name: "no test files: no wasm",
 			files: map[string][]string{
 				"a.go": {`package m`},
 			},

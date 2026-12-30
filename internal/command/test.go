@@ -51,9 +51,8 @@ func runTest(args []string, workDir string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if goVersion := tc.GoVersion(); !toolchain.IsSupportedGoVersion(goVersion) {
-		return fmt.Errorf("%s is not supported (supported: %s); select a supported Go with GOTOOLCHAIN, e.g. GOTOOLCHAIN=%s",
-			goVersion, toolchain.SupportedGoVersions(), toolchain.LatestSupportedGoVersion())
+	if err := tc.CheckGoVersion(); err != nil {
+		return err
 	}
 	pkgs, err := tc.ListPackages(patterns)
 	if err != nil {

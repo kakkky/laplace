@@ -1,16 +1,16 @@
+// Orchestrator: the flow of inspecting the Go installation, preparing the overlay and the patched
+// compiler, and listing packages and building tests with the go command.
+
 // Package toolchain is the Go installation that laplace drives.
 package toolchain
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,17 +23,19 @@ import (
 // Toolchain is the Go installation of the go command on PATH, honoring
 // GOTOOLCHAIN.
 type Toolchain struct {
+	// goVersion is the Go version of the go command, such as "go1.27.1".
 	goVersion string
-	// goroot is the GOROOT of go commands: New makes it a GOROOT whose compiler is
-	// swapped for the patched one (swapGoroot).
-	goroot string
-	// goCache is the GOCACHE for goroot only.
-	goCache string
-	// workDir is the working directory of go commands; package patterns and
-	// go.mod are resolved relative to it.
-	workDir string
-	// cacheDir is where overlays and the patched compiler are kept.
-	cacheDir string
+	// stdPkgOverlayPath is the overlay.json that changes the standard library
+	// for the guest, in the GOROOT of cmd.
+	stdPkgOverlayPath string
+
+	// versions decides whether laplace supports a Go version.
+	versions *goVersionManager
+	// cmd runs go commands with the GOROOT that New makes, whose tools are
+	// swapped for the patched ones (goPatcher).
+	cmd *goCommander
+	// goList reads the output of go list.
+	goList *goListParser
 }
 
 // New locates the Go installation whose go command runs in workDir.
@@ -42,9 +44,7 @@ func New(workDir string) (*Toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION", "GOTOOLDIR")
-	cmd.Dir = workDir
-	out, err := runCmd(cmd)
+	out, err := newGoCommander(goCommanderConfig{workDir: workDir}).run(targetHost, "env", "-json", "GOROOT", "GOVERSION", "GOTOOLDIR")
 	if err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
@@ -59,196 +59,32 @@ func New(workDir string) (*Toolchain, error) {
 		base = os.TempDir()
 	}
 	cacheDir := filepath.Join(base, "laplace")
-	compilerPath, err := buildCompiler(env.GOROOT, cacheDir)
+	patcher := newGoPatcher(env.GOROOT, env.GOTOOLDIR, cacheDir, newGofileChangeApplier())
+	patched, err := patcher.patch()
 	if err != nil {
-		return nil, fmt.Errorf("compiler: %w", err)
+		return nil, fmt.Errorf("patching Go: %w", err)
 	}
-	goroot, err := swapGoroot(env.GOROOT, env.GOTOOLDIR, compilerPath, cacheDir)
-	if err != nil {
-		return nil, fmt.Errorf("compiler: %w", err)
-	}
+	cmd := newGoCommander(goCommanderConfig{
+		goroot:  patched.gorootPath,
+		goCache: patched.goCachePath,
+		workDir: workDir,
+	})
 	return &Toolchain{
-		goVersion: env.GOVERSION,
-		goroot:    goroot,
-		// The patched compiler reports the same version as the original one, so
-		// the go command cannot tell their results apart in the build cache.
-		// Without a cache of its own, the results of the original compiler
-		// would be used as they are.
-		goCache:  goroot + "-gocache",
-		workDir:  workDir,
-		cacheDir: cacheDir,
+		goVersion:         env.GOVERSION,
+		stdPkgOverlayPath: patched.stdPkgOverlayPath,
+		versions:          newGoVersionManager(),
+		cmd:               cmd,
+		goList:            newGoListParser(),
 	}, nil
 }
 
 // GoVersion returns the Go version, such as "go1.27.1".
 func (t *Toolchain) GoVersion() string { return t.goVersion }
 
-// --- The patched compiler that New makes ---
-
-// buildCompiler builds cmd/compile with the changes under overlay/compiler and
-// returns the path of the executable, which is put under cacheDir. The compiler
-// is reused if it already exists in cacheDir.
-func buildCompiler(goroot, cacheDir string) (compilerPath string, err error) {
-	overlayPath, err := overlayCompiler(goroot, cacheDir)
-	if err != nil {
-		return "", fmt.Errorf("overlay: %w", err)
-	}
-	// The path of the overlay.json depends on the changes and GOROOT, so either
-	// changing gives another compiler.
-	h := sha256.Sum256([]byte(overlayPath))
-	compilerPath = filepath.Join(cacheDir, "compiler-"+hex.EncodeToString(h[:8]), "compile")
-	if _, err := os.Stat(compilerPath); err == nil {
-		return compilerPath, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(compilerPath), 0o755); err != nil {
-		return "", err
-	}
-	// Build into a temporary file and rename it into place, so that laplace
-	// processes running at the same time never see a half-written compiler.
-	f, err := os.CreateTemp(filepath.Dir(compilerPath), "compile.tmp-")
-	if err != nil {
-		return "", err
-	}
-	f.Close()
-	defer os.Remove(f.Name())
-	cmd := exec.Command(filepath.Join(goroot, "bin", "go"), "build", "-overlay", overlayPath, "-o", f.Name(), "cmd/compile")
-	// Run outside any module, so that the go.mod or go.work of the user's module
-	// does not get in the way.
-	cmd.Dir = cacheDir
-	cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local", "GOROOT="+goroot)
-	if _, err := runCmd(cmd); err != nil {
-		return "", fmt.Errorf("go build cmd/compile: %w", err)
-	}
-	return compilerPath, os.Rename(f.Name(), compilerPath)
-}
-
-// overlayCompiler applies the changes to the compiler under overlay/compiler to
-// goroot/src, puts the result under dir in the form go build -overlay takes,
-// and returns the path of the overlay.json.
-func overlayCompiler(goroot, dir string) (string, error) {
-	files, err := patchedFiles(goroot, "overlay/compiler")
-	if err != nil {
-		return "", err
-	}
-	return writeOverlay(goroot, files, dir)
-}
-
-// swapGoroot makes under cacheDir a GOROOT to use in place of goroot, and
-// returns its path. It is made of symlinks to goroot, except that the compile
-// in GOTOOLDIR points to compilerPath. The go command offers no way to choose the
-// compiler and always runs the compile in GOTOOLDIR, so the whole GOROOT is
-// swapped. The installation itself is never written to. The GOROOT is reused if
-// it already exists in cacheDir.
-func swapGoroot(goroot, goToolDir, compilerPath, cacheDir string) (string, error) {
-	// Name the GOROOT by compilerPath, and reuse it if it exists: another compiler
-	// gives another GOROOT.
-	h := sha256.Sum256([]byte(compilerPath))
-	name := "goroot-" + hex.EncodeToString(h[:8])
-	swapped := filepath.Join(cacheDir, name)
-	if _, err := os.Stat(swapped); err == nil {
-		return swapped, nil
-	}
-	// Build in a temporary directory and rename it into place, so that laplace
-	// processes running at the same time never see a half-built GOROOT.
-	tmpDir, err := os.MkdirTemp(cacheDir, name+".tmp-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	// GOTOOLDIR is goroot/pkg/tool/<GOHOSTOS>_<GOHOSTARCH>. The directories on the
-	// way to compile (pkg, pkg/tool and pkg/tool/<GOHOSTOS>_<GOHOSTARCH>) are made,
-	// and everything else is a symlink to goroot: the contents of a directory
-	// linked as a whole are those of goroot, so a directory holding compile cannot
-	// be one.
-	pkgDir := filepath.Join(goroot, "pkg")                              // goroot/pkg
-	pkgToolDir := filepath.Join(pkgDir, "tool")                         // goroot/pkg/tool
-	goToolDirName := filepath.Base(goToolDir)                           // <GOHOSTOS>_<GOHOSTARCH>, such as darwin_arm64
-	swappedPkgDir := filepath.Join(tmpDir, "pkg")                       // swapped/pkg
-	swappedPkgToolDir := filepath.Join(swappedPkgDir, "tool")           // swapped/pkg/tool
-	swappedGoToolDir := filepath.Join(swappedPkgToolDir, goToolDirName) // swapped/pkg/tool/<GOHOSTOS>_<GOHOSTARCH>
-	swappedCompile := filepath.Join(swappedGoToolDir, "compile")        // swapped/pkg/tool/<GOHOSTOS>_<GOHOSTARCH>/compile
-
-	// In the GOROOT: link all but pkg, and make pkg.
-	if err := linkEntries(goroot, tmpDir, "pkg"); err != nil {
-		return "", err
-	}
-	if err := os.Mkdir(swappedPkgDir, 0o755); err != nil {
-		return "", err
-	}
-
-	// In pkg: link all but tool, and make tool.
-	if err := linkEntries(pkgDir, swappedPkgDir, "tool"); err != nil {
-		return "", err
-	}
-	if err := os.Mkdir(swappedPkgToolDir, 0o755); err != nil {
-		return "", err
-	}
-
-	// In pkg/tool: link all but <GOHOSTOS>_<GOHOSTARCH>, and make it.
-	if err := linkEntries(pkgToolDir, swappedPkgToolDir, goToolDirName); err != nil {
-		return "", err
-	}
-	if err := os.Mkdir(swappedGoToolDir, 0o755); err != nil {
-		return "", err
-	}
-
-	// In GOTOOLDIR: link all but compile, and point compile to compilerPath.
-	if err := linkEntries(goToolDir, swappedGoToolDir, "compile"); err != nil {
-		return "", err
-	}
-	if err := os.Symlink(compilerPath, swappedCompile); err != nil {
-		return "", err
-	}
-
-	// Rename the GOROOT into place. If another laplace process made it first, the
-	// rename fails, but that GOROOT is the same and is used.
-	if err := os.Rename(tmpDir, swapped); err != nil {
-		if _, statErr := os.Stat(swapped); statErr != nil {
-			return "", err
-		}
-	}
-	return swapped, nil
-}
-
-// linkEntries makes in dst a symlink to each entry of src, except the one named
-// skip.
-func linkEntries(src, dst, skip string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.Name() == skip {
-			continue
-		}
-		if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// --- Supported Go versions ---
-
-// supportedGoVersions lists the Go minor versions laplace is known to work with.
-var supportedGoVersions = []string{"go1.27"}
-
-// SupportedGoVersions lists the supported Go versions for display.
-func SupportedGoVersions() string { return strings.Join(supportedGoVersions, ", ") }
-
-// LatestSupportedGoVersion returns the latest supported Go minor version.
-func LatestSupportedGoVersion() string { return supportedGoVersions[len(supportedGoVersions)-1] }
-
-// IsSupportedGoVersion reports whether laplace supports goversion.
-func IsSupportedGoVersion(goversion string) bool {
-	for _, v := range supportedGoVersions {
-		if goversion == v || strings.HasPrefix(goversion, v+".") {
-			return true
-		}
-	}
-	return false
-}
+// CheckGoVersion returns an ErrUnsupportedGoVersion error if laplace does not
+// support the Go version of t. Its message lists the supported versions and
+// how to select one with GOTOOLCHAIN.
+func (t *Toolchain) CheckGoVersion() error { return t.versions.check(t.goVersion) }
 
 // --- Listing packages ---
 
@@ -262,8 +98,7 @@ type Package struct {
 // Packages that cannot be loaded are listed too (-e); the go command reports
 // why when they are built.
 func (t *Toolchain) ListPackages(patterns []string) ([]Package, error) {
-	cmd := t.wasip1GoCmd(append([]string{"list", "-e", "-json=ImportPath,Dir"}, patterns...)...)
-	out, err := runCmd(cmd)
+	out, err := t.cmd.run(targetGuest, append([]string{"list", "-e", "-json=ImportPath,Dir"}, patterns...)...)
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
@@ -294,11 +129,11 @@ type Wasip1IncompatiblePackage struct {
 // the standard library among the dependencies of the tests of importPath,
 // including the tests themselves.
 func (t *Toolchain) Wasip1IncompatiblePackages(importPath string) ([]Wasip1IncompatiblePackage, error) {
-	host, err := listDepPackages(t.goCmd, importPath)
+	host, err := t.listDeps(targetHost, importPath)
 	if err != nil {
 		return nil, err
 	}
-	wasip1, err := listDepPackages(t.wasip1GoCmd, importPath)
+	wasip1, err := t.listDeps(targetGuest, importPath)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +166,9 @@ func (t *Toolchain) Wasip1IncompatiblePackages(importPath string) ([]Wasip1Incom
 // --- Building tests ---
 
 var (
+	// ErrUnsupportedGoVersion reports that laplace does not support the Go
+	// version of the go command.
+	ErrUnsupportedGoVersion = errs.New("unsupported Go version")
 	// ErrSetupFailed reports that building the tests failed while loading
 	// the package, before compiling. go test reports [setup failed] then,
 	// not [build failed].
@@ -366,19 +204,13 @@ func (t *Toolchain) BuildPackageTest(importPath string, opts BuildOptions) (wasm
 	defer os.RemoveAll(tmpDir)
 	wasmPath := filepath.Join(tmpDir, "test.wasm")
 
-	overlayPath, err := overlayStdPkg(t.goroot, t.cacheDir)
-	if err != nil {
-		return nil, fmt.Errorf("overlay: %w", err)
-	}
-
-	args := []string{"test", "-c", "-overlay", overlayPath, "-o", wasmPath}
+	args := []string{"test", "-c", "-overlay", t.stdPkgOverlayPath, "-o", wasmPath}
 	gcflags, err := t.gcflags(importPath, opts)
 	if err != nil {
 		return nil, err
 	}
 	args = append(args, gcflags...)
-	cmd := t.wasip1GoCmd(append(args, importPath)...)
-	stdout, err := runCmd(cmd)
+	stdout, err := t.cmd.run(targetGuest, append(args, importPath)...)
 	if err != nil {
 		if !errors.Is(err, errCmdFailed) {
 			// The build was never attempted, for example because the go
@@ -426,7 +258,7 @@ func (t *Toolchain) gcflags(importPath string, opts BuildOptions) ([]string, err
 	if len(compileFlags) == 0 {
 		return nil, nil
 	}
-	deps, err := listDepPackages(t.wasip1GoCmd, importPath)
+	deps, err := t.listDeps(targetGuest, importPath)
 	if err != nil {
 		return nil, err
 	}
@@ -437,13 +269,16 @@ func (t *Toolchain) gcflags(importPath string, opts BuildOptions) ([]string, err
 	return gcflags, nil
 }
 
-// overlayStdPkg applies the changes to the standard library under
-// overlay/stdpkg to goroot/src, puts the result under dir in the form go build
-// -overlay takes, and returns the path of the overlay.json.
-func overlayStdPkg(goroot, dir string) (string, error) {
-	files, err := patchedFiles(goroot, "overlay/stdpkg")
+// listDeps returns the dependencies of the tests of importPath as built for
+// target, outside the standard library.
+func (t *Toolchain) listDeps(target buildTarget, importPath string) ([]depPackage, error) {
+	goListOutput, err := t.cmd.run(target, "list", "-e", "-deps", "-test", "-json=ImportPath,Standard,GoFiles,CgoFiles", importPath)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("go list: %w", err)
 	}
-	return writeOverlay(goroot, files, dir)
+	deps, err := t.goList.parseDeps(goListOutput)
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w", err)
+	}
+	return deps, nil
 }

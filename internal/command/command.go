@@ -60,12 +60,11 @@ func runVersion(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	goVersion := tc.GoVersion()
-	if toolchain.IsSupportedGoVersion(goVersion) {
-		fmt.Fprintf(w, "go: %s (supported)\n", goVersion)
-	} else {
-		fmt.Fprintf(w, "go: %s (not supported; supported: %s)\n", goVersion, toolchain.SupportedGoVersions())
+	if err := tc.CheckGoVersion(); err != nil {
+		fmt.Fprintf(w, "go: %s (not supported)\n%v\n", tc.GoVersion(), err)
+		return nil
 	}
+	fmt.Fprintf(w, "go: %s (supported)\n", tc.GoVersion())
 	return nil
 }
 
