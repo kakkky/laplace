@@ -15,12 +15,30 @@ laplace works in the order "read the arguments → build → run in the simulate
 
 ![Responsibilities and boundaries](images/responsibilities.svg)
 
-Within each package, there are two kinds of parts:
+Within each package, there are three kinds of parts:
 
 - **Logic**: decisions and transformations whose output is determined by their input. It does not touch dependencies.
-- **Boundary**: calls dependencies and passes the results to Logic. It makes no decisions.
+- **Orchestrator**: makes the flow. It leaves decisions to Logic and the interaction with dependencies to Adapter, and does neither itself.
+- **Adapter**: sits at the edge, next to the dependencies, and only translates between them and the code (it calls dependencies or receives calls from them). Orchestrator uses it.
 
-When Logic and Boundary are tangled in one function, the decision is split out. The decision can then be covered by fast tests, and Boundary needs only a few tests through the real dependencies. This is the same idea as "Functional Core, Imperative Shell": decisions go into a core without side effects, and the interaction with dependencies into a thin shell around it.
+A decision tangled in Orchestrator or Adapter is split out into Logic. The decision can then be covered by fast tests, and Orchestrator and Adapter need only a few tests through the real dependencies. Only decisions with many branches, hard to cover with integration tests, are split out. A thin transformation of a few lines stays where it is and is checked through the real dependencies in integration tests. This is the same idea as "Functional Core, Imperative Shell": decisions go into a core without side effects (Logic), and the flow and the interaction with dependencies into a thin shell around it (Orchestrator and Adapter).
+
+### Parts of each package
+
+Each component (a type or a file) is one of the three kinds.
+
+- command
+  - Logic: the test options (`testOptions`, `enumFlag`) and the selection of tests with `-run` (`testFunc`)
+  - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator and summarizing the results
+  - Adapter: reading environment variables and writing the results to the output
+- toolchain
+  - Logic: applying the diffs of the overlay, and deciding which Go versions are supported
+  - Orchestrator: the methods of `Toolchain`, the flow of preparing the overlay and the compiler and building with the go command
+  - Adapter: `runCmd` (running the go command), and reading and writing the files of the overlay
+- simulator
+  - Logic: `simulatedWorld` and its parts (`sched`, `clock`, `rand`, `fingerprint`)
+  - Orchestrator: `Simulator`, the flow of making a world, running the wasm on wazero and summarizing the result
+  - Adapter: the ABI and the configuration of wazero. It passes the calls from the wasm (randomness, time, sleep, the goroutine to run next and so on) to `simulatedWorld` and returns its answers
 
 ## 3. Test levels and the pyramid
 
@@ -35,7 +53,7 @@ When Logic and Boundary are tangled in one function, the decision is split out. 
 
 ### Integration tests (ISTQB: component integration testing)
 
-- Target: the exported entry points of packages, and Boundary
+- Target: the exported entry points of packages (Orchestrator), and Adapter
 - Dependencies: the real ones, never replaced with fakes
 - What they check: that things connect correctly across the boundaries, with one representative case each. Covering branches is left to the layer below
 - Speed: seconds. Builds are shared and tests run in parallel to keep the total short
@@ -77,7 +95,8 @@ Test cases are derived from techniques, not from what comes to mind.
   - an exported entry point of a package (called from other packages), or
   - the entry point of a unit of responsibility within a package. Each unit of responsibility has its own file, and the entry points of that file are tested
 - Helpers used only within a unit of responsibility are not tested directly, but through its entry points
-- Dependencies are not replaced with fakes. Boundary goes through the real ones in integration tests
+- Dependencies are not replaced with fakes. Orchestrator and Adapter go through the real ones in integration tests
+- An Adapter that runs alone with only the real dependency has a small integration test at its entry point (for example, the Adapter that runs the go command). An Adapter that reaches its dependency only together with its Orchestrator is checked by the integration tests from the entry point of the Orchestrator (for example, the ABI registered with wazero)
 
 These rules keep tests tied to the behavior of responsibilities, not to the details of the implementation.
 
@@ -85,7 +104,9 @@ These rules keep tests tied to the behavior of responsibilities, not to the deta
 
 - Use testify: `require` for preconditions and `assert` for checks
 - Write table-driven tests. Name subtests as "condition: expectation"
+- Write each case of a table with one field per line, not all on one line
 - One test function per entry point. Only aspects that do not fit the table go into separate test functions suffixed with `_Aspect`
+- Name a test function `Test<Function>` for a function and `Test<Type>_<Method>` for a method (for example, `TestNewSched` and `TestSched_NextGoroutine`), followed by `_<Aspect>` for an aspect (for example, `TestSched_NextGoroutine_Seed` and `TestNewSimulatedWorld_Streams`). Do not line up `t.Run` calls directly in a test function: an aspect that does not fit the table goes into its own `_Aspect` function
 - Test files follow the main files, ordered by the `// ---` sections of the main file
 - Do not depend on randomness or the current time in tests. A test that uses seeds fixes them or prints them on failure
 - Tests do not touch the user's environment (such as the user cache directory)

@@ -72,7 +72,7 @@
     <path d="M7 7 h8"/>
   </g>
   <text class="h" x="300" y="248" text-anchor="middle">Integration</text>
-  <text class="hs" x="300" y="268" text-anchor="middle">Boundary · real dependencies</text>
+  <text class="hs" x="300" y="268" text-anchor="middle">Orchestrator · Adapter</text>
 
   <!-- component label -->
   <g class="i-com" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(290 318)">
