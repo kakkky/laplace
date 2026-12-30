@@ -2,9 +2,12 @@ package simulator
 
 import (
 	"context"
-	"os"
+	"fmt"
+	"io/fs"
+	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,7 +16,41 @@ import (
 	"github.com/kakkky/laplace/internal/toolchain"
 )
 
-func TestRun(t *testing.T) {
+func TestNew(t *testing.T) {
+	t.Parallel()
+	wasm, _ := buildTestWasm(t, []string{"func TestPass(t *testing.T) {}"}, toolchain.BuildOptions{})
+	for _, tt := range []struct {
+		name    string
+		wasm    []byte
+		wantErr bool
+	}{
+		{
+			name:    "a test binary: compiled",
+			wasm:    wasm,
+			wantErr: false,
+		},
+		{
+			name:    "not wasm: an error",
+			wasm:    []byte("not wasm"),
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			sim, err := New(ctx, tt.wasm, Config{})
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, sim)
+				return
+			}
+			require.NoError(t, err)
+			assert.NoError(t, sim.Close(ctx))
+		})
+	}
+}
+
+func TestSimulator_Run(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
@@ -22,12 +59,6 @@ func TestRun(t *testing.T) {
 		wantStatus Status
 		wantOutput []string
 	}{
-		{
-			name:       "pass",
-			testDecl:   "func TestPass(t *testing.T) {}",
-			wantStatus: StatusPassed,
-			wantOutput: []string{"PASS"},
-		},
 		{
 			name:       "work dir",
 			testDecl:   `func TestWorkDir(t *testing.T) { b, _ := os.ReadFile("go.mod"); t.Log(string(b)) }`,
@@ -125,7 +156,7 @@ func TestRun(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			opts := tt.opts
-			opts.RunPattern = runPatternOf(tt.testDecl)
+			opts.RunPattern = runPatternOf(t, tt.testDecl)
 			res, err := sim.Run(ctx, opts)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantStatus, res.Status)
@@ -136,10 +167,10 @@ func TestRun(t *testing.T) {
 	}
 }
 
-// TestRun_WithHostEnv checks that the guest sees the environment variables of
+// TestSimulator_Run_HostEnv checks that the guest sees the environment variables of
 // the host. It is apart from the parallel tests because t.Setenv changes the
 // environment of the whole process.
-func TestRun_WithHostEnv(t *testing.T) {
+func TestSimulator_Run_HostEnv(t *testing.T) {
 	t.Setenv("LAPLACE_TEST_ENV", "from host")
 	ctx := context.Background()
 	wasm, _ := buildTestWasm(t, []string{`func TestEnv(t *testing.T) { t.Log(os.Getenv("LAPLACE_TEST_ENV")) }`}, toolchain.BuildOptions{})
@@ -150,63 +181,38 @@ func TestRun_WithHostEnv(t *testing.T) {
 	assert.Contains(t, string(res.Output), "from host")
 }
 
-// TestRun_WithCache runs twice with the same cache directory: the first run
-// writes the cache, and the second reads it and must behave the same.
-func TestRun_WithCache(t *testing.T) {
+// TestSimulator_Run_Cache runs twice with the same cache directory. The first run
+// writes the compiled module to the empty cache, and the second only reads it,
+// without writing it again, and behaves the same.
+func TestSimulator_Run_Cache(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name       string
-		testDecl   string
-		wantStatus Status
-		wantOutput []string
-	}{
-		{
-			name:       "pass",
-			testDecl:   "func TestPass(t *testing.T) {}",
-			wantStatus: StatusPassed,
-			wantOutput: []string{"PASS"},
-		},
-		{
-			name:       "fail",
-			testDecl:   `func TestFail(t *testing.T) { t.Fatal("boom") }`,
-			wantStatus: StatusFailed,
-			wantOutput: []string{"--- FAIL: TestFail", "boom"},
-		},
+	ctx := context.Background()
+	wasm, _ := buildTestWasm(t, []string{"func TestPass(t *testing.T) {}"}, toolchain.BuildOptions{})
+	cacheDir := t.TempDir()
+	// run makes a Simulator with cacheDir, runs it once and closes it.
+	run := func() {
+		sim, err := New(ctx, wasm, Config{CacheDir: cacheDir})
+		require.NoError(t, err)
+		res, err := sim.Run(ctx, RunOptions{})
+		require.NoError(t, err)
+		require.NoError(t, sim.Close(ctx))
+		assert.Equal(t, StatusPassed, res.Status)
+		assert.Contains(t, string(res.Output), "PASS")
 	}
-	var decls []string
-	for _, tt := range tests {
-		decls = append(decls, tt.testDecl)
-	}
-	wasm, _ := buildTestWasm(t, decls, toolchain.BuildOptions{})
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			cacheDir := t.TempDir()
-			for range 2 {
-				sim, err := New(ctx, wasm, Config{CacheDir: cacheDir})
-				require.NoError(t, err)
-				res, err := sim.Run(ctx, RunOptions{RunPattern: runPatternOf(tt.testDecl)})
-				require.NoError(t, err)
-				require.NoError(t, sim.Close(ctx))
 
-				assert.Equal(t, tt.wantStatus, res.Status)
-				for _, want := range tt.wantOutput {
-					assert.Contains(t, string(res.Output), want)
-				}
-				entries, err := os.ReadDir(cacheDir)
-				require.NoError(t, err)
-				assert.NotEmpty(t, entries)
-			}
-		})
-	}
+	require.Empty(t, cacheFiles(t, cacheDir), "the cache is empty before the first run")
+	run()
+	written := cacheFiles(t, cacheDir)
+	assert.NotEmpty(t, written, "the first run writes the cache")
+	run()
+	assert.Equal(t, written, cacheFiles(t, cacheDir), "the second run reads the cache without writing it again")
 }
 
-// TestRun_WithSeed checks by Result.Fingerprint that RunOptions.Seed decides the
+// TestSimulator_Run_Seed checks by Result.Fingerprint that RunOptions.Seed decides the
 // run: the same Seed gives the same fingerprint however many times it runs, and
 // another Seed changes the guest's randomness (the order of map iteration),
 // clock (time.Now) or the order goroutines run in, and so the fingerprint.
-func TestRun_WithSeed(t *testing.T) {
+func TestSimulator_Run_Seed(t *testing.T) {
 	t.Parallel()
 	const (
 		mapOrderDecl = `func TestMapOrder(t *testing.T) {
@@ -327,7 +333,7 @@ func TestRun_WithSeed(t *testing.T) {
 			t.Parallel()
 			// run runs once with seed, verbosely so that the t.Log lines are in the fingerprint.
 			run := func(seed uint64) Result {
-				res, err := sim.Run(ctx, RunOptions{Seed: seed, RunPattern: runPatternOf(tt.testDecl), Verbose: true})
+				res, err := sim.Run(ctx, RunOptions{Seed: seed, RunPattern: runPatternOf(t, tt.testDecl), Verbose: true})
 				require.NoError(t, err)
 				require.Equal(t, StatusPassed, res.Status)
 				return res
@@ -342,12 +348,12 @@ func TestRun_WithSeed(t *testing.T) {
 	}
 }
 
-// TestRun_WithSchedStrategy checks whether the strategy of RunOptions.Strategy finds,
+// TestSimulator_Run_SchedStrategy checks whether the strategy of RunOptions.Strategy finds,
 // among seeds 0 to 99, a failure of a test that depends on the order goroutines run
 // in. The test never fails with fifo (the order of plain Go), but random finds a
 // failing seed, and running that seed again replays the same run (the same
 // fingerprint).
-func TestRun_WithSchedStrategy(t *testing.T) {
+func TestSimulator_Run_SchedStrategy(t *testing.T) {
 	t.Parallel()
 	const (
 		// orderDecl records the order goroutines ran in and fails only when it is
@@ -400,19 +406,19 @@ func TestRun_WithSchedStrategy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assertSeedExploration(t, sim, runPatternOf(tt.testDecl), tt.strategy, tt.wantFailed)
+			assertSeedExploration(t, sim, runPatternOf(t, tt.testDecl), tt.strategy, tt.wantFailed)
 		})
 	}
 }
 
-// TestRun_WithSchedStrategy_Preemption checks that whether a strategy finds a
+// TestSimulator_Run_SchedStrategy_Preemption checks that whether a strategy finds a
 // failure among seeds 0 to 99 depends on the toolchain.Preempt the test is built
 // with, which decides where the strategy is asked whether to preempt. A
 // check-then-act with a function call in between, but no synchronization point,
 // is found only when built with PreemptCall and explored with random (fifo never
 // preempts). A test calling a function with a large frame never fails with
 // PreemptCall, whatever the seed.
-func TestRun_WithSchedStrategy_Preemption(t *testing.T) {
+func TestSimulator_Run_SchedStrategy_Preemption(t *testing.T) {
 	t.Parallel()
 	const (
 		// checkThenActDecl runs two goroutines that check the balance and withdraw
@@ -522,7 +528,7 @@ func TestRun_WithSchedStrategy_Preemption(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assertSeedExploration(t, sims[tt.preempt], runPatternOf(tt.testDecl), tt.strategy, tt.wantFailed)
+			assertSeedExploration(t, sims[tt.preempt], runPatternOf(t, tt.testDecl), tt.strategy, tt.wantFailed)
 		})
 	}
 }
@@ -616,10 +622,32 @@ func newTestSimulator(t *testing.T, wasm []byte, cfg Config) *Simulator {
 var testFuncNameRe = regexp.MustCompile(`^func (Test\w*)\(`)
 
 // runPatternOf returns the -test.run regexp that runs only the test function testDecl declares.
-func runPatternOf(testDecl string) string {
+func runPatternOf(t *testing.T, testDecl string) string {
+	t.Helper()
 	m := testFuncNameRe.FindStringSubmatch(testDecl)
-	if m == nil {
-		panic("no test function at the start of the declaration: " + testDecl)
-	}
+	require.NotNil(t, m, "no test function at the start of the declaration: %s", testDecl)
 	return "^" + m[1] + "$"
+}
+
+// cacheFiles maps the relative path of each file under dir to its size and modification time.
+func cacheFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[rel] = fmt.Sprintf("%d %s", info.Size(), info.ModTime().Format(time.RFC3339Nano))
+		return nil
+	})
+	require.NoError(t, err)
+	return files
 }
