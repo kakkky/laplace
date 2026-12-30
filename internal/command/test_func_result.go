@@ -1,0 +1,91 @@
+// Logic: the summary of running one test function with each seed. It decides whether the test
+// passed and assembles output like go test.
+
+package command
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/kakkky/laplace/internal/simulator"
+)
+
+// testFuncResult is the summary of running a test function with each seed.
+type testFuncResult struct {
+	// firstOutput is the output of the first seed. It is written with -v when all the seeds pass.
+	firstOutput []byte
+	// failedCount is the number of seeds that failed. failedSeed, failedRes and failedErr are the
+	// result of the first seed that failed, and failedErr is non-nil only when the test binary
+	// stopped without an exit code.
+	failedCount int
+	failedSeed  uint64
+	failedRes   simulator.Result
+	failedErr   error
+	// nondeterministicCount is the number of seeds that gave a different result when run again.
+	// nondeterministicSeed is the first of them.
+	nondeterministicCount int
+	nondeterministicSeed  uint64
+}
+
+// newTestFuncResult makes a testFuncResult that has not run any seed yet.
+func newTestFuncResult() *testFuncResult {
+	return &testFuncResult{}
+}
+
+// passed reports whether all the seeds passed and gave the same result when run again.
+func (r *testFuncResult) passed() bool {
+	return r.failedCount == 0 && r.nondeterministicCount == 0
+}
+
+// format returns the output to write to w for running the test function test with the seeds of
+// testOpts. If some seeds failed, it writes the output of the first seed that failed, the command
+// that reproduces it and the number of seeds that failed. If some seeds gave a different result
+// when run again, it writes that the result is not determined by the seed, instead of the failure.
+func (r *testFuncResult) format(importPath string, test testFunc, testOpts testOptions) []byte {
+	var b bytes.Buffer
+	// A test binary that runs to the end prints PASS or FAIL as its last
+	// line. Running the tests one at a time would repeat it, so it is
+	// dropped and printed once at the end of the package, as in go test.
+	switch {
+	case r.nondeterministicCount > 0:
+		// Replaying a failing seed of a nondeterministic run may not fail the
+		// same way, so only the nondeterminism is reported, not the failure.
+		switch {
+		case testOpts.checkDeterminism && testOpts.count > 1:
+			fmt.Fprintf(&b, "laplace: %s is not deterministic: replaying seed %d gave a different result (%d of %d seeds)\n", test.name, r.nondeterministicSeed, r.nondeterministicCount, testOpts.count)
+		default:
+			fmt.Fprintf(&b, "laplace: %s is not deterministic: replaying seed %d gave a different result\n", test.name, r.nondeterministicSeed)
+		}
+		fmt.Fprintf(&b, "    reproduce: LAPLACE_CHECK_DETERMINISM=1 laplace test %s %s\n", importPath, testOpts.reproduceFlags(test.runPattern, r.nondeterministicSeed))
+		return b.Bytes()
+	case r.failedCount > 0:
+		switch {
+		case r.failedErr != nil:
+			b.Write(r.failedRes.Output)
+			// The test binary exits with a code even on failures and panics, so
+			// this means wasm itself stopped (a trap or a wazero error). Report it
+			// as a laplace problem, apart from the output of the test.
+			fmt.Fprintf(&b, "laplace: %s stopped without an exit code: %v\n", test.name, r.failedErr)
+		case r.failedRes.Status == simulator.StatusFailed:
+			b.Write(bytes.TrimSuffix(r.failedRes.Output, []byte("FAIL\n")))
+		default:
+			// A panic ends the test binary before it prints FAIL.
+			b.Write(r.failedRes.Output)
+		}
+		switch {
+		case testOpts.count > 1:
+			fmt.Fprintf(&b, "    seed: %d (%d of %d seeds failed)\n", r.failedSeed, r.failedCount, testOpts.count)
+		default:
+			fmt.Fprintf(&b, "    seed: %d\n", r.failedSeed)
+		}
+		fmt.Fprintf(&b, "    reproduce: laplace test %s %s\n", importPath, testOpts.reproduceFlags(test.runPattern, r.failedSeed))
+		return b.Bytes()
+	default:
+		// With -v, only the output of the first seed is written, not to repeat
+		// the same output for every seed.
+		if testOpts.verbose {
+			b.Write(bytes.TrimSuffix(r.firstOutput, []byte("PASS\n")))
+		}
+		return b.Bytes()
+	}
+}

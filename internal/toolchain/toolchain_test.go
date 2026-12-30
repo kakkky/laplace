@@ -38,7 +38,7 @@ func TestNew(t *testing.T) {
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}
-			tc, err := New(t.TempDir())
+			tc, err := New(t.TempDir(), testhelper.CacheDir(t))
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				assert.True(t, strings.HasPrefix(tc.GoVersion(), "go"), "GoVersion() = %q", tc.GoVersion())
@@ -56,7 +56,7 @@ func TestToolchain_ListPackages(t *testing.T) {
 		"a/a.go": {"package a"},
 		"b/b.go": {"package b"},
 	})
-	tc, err := New(workDir)
+	tc, err := New(workDir, testhelper.CacheDir(t))
 	require.NoError(t, err)
 	pkgA := Package{ImportPath: "m/a", Dir: filepath.Join(workDir, "a")}
 	pkgB := Package{ImportPath: "m/b", Dir: filepath.Join(workDir, "b")}
@@ -134,7 +134,7 @@ func TestToolchain_Wasip1IncompatiblePackages(t *testing.T) {
 			`func TestP(t *testing.T) {}`,
 		},
 	})
-	tc, err := New(workDir)
+	tc, err := New(workDir, testhelper.CacheDir(t))
 	require.NoError(t, err)
 
 	for _, tt := range []struct {
@@ -250,7 +250,7 @@ func TestToolchain_BuildPackageTest(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			workDir := testhelper.SetupTempModule(t, "m", tt.files)
-			tc, err := New(workDir)
+			tc, err := New(workDir, testhelper.CacheDir(t))
 			require.NoError(t, err)
 
 			wasm, err := tc.BuildPackageTest("m", tt.opts)

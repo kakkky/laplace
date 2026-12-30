@@ -38,8 +38,9 @@ type Toolchain struct {
 	goList *goListParser
 }
 
-// New locates the Go installation whose go command runs in workDir.
-func New(workDir string) (*Toolchain, error) {
+// New locates the Go installation whose go command runs in workDir, and
+// prepares the patched Go under cacheDir, reusing it from there.
+func New(workDir, cacheDir string) (*Toolchain, error) {
 	workDir, err := filepath.Abs(workDir)
 	if err != nil {
 		return nil, err
@@ -52,13 +53,6 @@ func New(workDir string) (*Toolchain, error) {
 	if err := json.Unmarshal(out, &env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
-	// Without a user cache directory (as without $HOME), keep the cache in the
-	// temporary directory and reuse it from there.
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
-	}
-	cacheDir := filepath.Join(base, "laplace")
 	patcher := newGoPatcher(env.GOROOT, env.GOTOOLDIR, cacheDir, newGofileChangeApplier())
 	patched, err := patcher.patch()
 	if err != nil {

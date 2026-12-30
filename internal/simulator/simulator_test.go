@@ -427,7 +427,7 @@ func buildTestWasm(t *testing.T, testDecls []string, opts toolchain.BuildOptions
 			`)`,
 		}, uniqueDecls...),
 	})
-	tc, err := toolchain.New(workDir)
+	tc, err := toolchain.New(workDir, testhelper.CacheDir(t))
 	require.NoError(t, err)
 	wasm, err = tc.BuildPackageTest("m", opts)
 	require.NoError(t, err)

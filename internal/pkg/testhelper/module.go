@@ -24,3 +24,13 @@ func SetupTempModule(t *testing.T, module string, files map[string][]string) (wo
 	}
 	return workDir
 }
+
+// CacheDir returns the directory for what laplace makes in tests (such as the patched Go). It
+// does not touch the user cache directory and uses a directory in the temporary directory. It is
+// reused across test runs and packages, so the patched Go is made only the first time.
+func CacheDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(os.TempDir(), "laplace-test")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	return dir
+}
