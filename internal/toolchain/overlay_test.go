@@ -28,8 +28,8 @@ func TestPatchedFiles(t *testing.T) {
 			patchDir: "overlay/stdpkg",
 			wantContains: map[string]string{
 				"runtime/proc.go":               "laplaceDrainGlobal(pp)",
-				"runtime/laplace_sched.go":      "func laplaceSchedNext(",
-				"runtime/laplace_abi_wasip1.go": "//go:wasmimport laplace sched_next",
+				"runtime/laplace_sched.go":      "func laplaceSchedNextGoroutine(",
+				"runtime/laplace_abi_wasip1.go": "//go:wasmimport laplace sched_next_goroutine",
 			},
 		},
 		{

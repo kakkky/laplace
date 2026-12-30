@@ -2,7 +2,7 @@ package runtime
 
 import "unsafe"
 
-// laplaceRunnableGoids holds the IDs passed to laplace_sched_next. As a local
+// laplaceRunnableGoids holds the IDs passed to laplace_sched_next_goroutine. As a local
 // variable it would escape to the heap as a pointer passed to a wasmimport and
 // allocate on every goroutine switch, so there is a single global one (there is
 // only one P, so it is never used concurrently).
@@ -28,9 +28,9 @@ func laplaceDrainGlobal(pp *p) {
 	unlock(&sched.lock)
 }
 
-// laplaceSchedNext lets the host choose the goroutine to run next among those from
+// laplaceSchedNextGoroutine lets the host choose the goroutine to run next among those from
 // h to t in the local runq, and moves it to the head of the runq.
-func laplaceSchedNext(pp *p, h, t uint32) {
+func laplaceSchedNextGoroutine(pp *p, h, t uint32) {
 	n := t - h
 	if n < 2 {
 		return
@@ -39,7 +39,7 @@ func laplaceSchedNext(pp *p, h, t uint32) {
 	for i := range n {
 		laplaceRunnableGoids[i] = pp.runq[(h+i)%l].ptr().goid
 	}
-	goid := laplace_sched_next(unsafe.Pointer(&laplaceRunnableGoids[0]), n)
+	goid := laplace_sched_next_goroutine(unsafe.Pointer(&laplaceRunnableGoids[0]), n)
 	for i := range n {
 		if laplaceRunnableGoids[i] != goid {
 			continue

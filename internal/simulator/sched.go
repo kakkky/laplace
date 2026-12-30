@@ -8,16 +8,16 @@ import (
 
 // --- sched ---
 
-// sched answers the guest's sched_next by deciding the goroutine to run next,
+// sched answers the guest's sched_next_goroutine by deciding the goroutine to run next,
 // and sched_next_preempt_call by deciding when to preempt. It leaves the choices to a
 // schedStrategy.
 type sched struct {
 	strategy schedStrategy
-	// decided is how many times it has decided the goroutine to run next.
-	decided int64
-	// preemptCallDecided is how many times it has decided when to preempt next.
-	preemptCallDecided int64
-	// fingerprint is where decided is added at the end of the run.
+	// nextGoroutineDecided is how many times it has decided the goroutine to run next.
+	nextGoroutineDecided int64
+	// nextPreemptCallDecided is how many times it has decided when to preempt next.
+	nextPreemptCallDecided int64
+	// fingerprint is where the counts of decisions are added at the end of the run.
 	fingerprint *fingerprint
 }
 
@@ -37,23 +37,23 @@ func newSched(seed uint64, strategy string, f *fingerprint) *sched {
 
 // next returns the ID of the goroutine to run next out of runnableGoids (the IDs
 // of the runnable goroutines).
-func (s *sched) next(runnableGoids []uint64) uint64 {
-	s.decided++
-	return s.strategy.next(runnableGoids)
+func (s *sched) nextGoroutine(runnableGoids []uint64) uint64 {
+	s.nextGoroutineDecided++
+	return s.strategy.nextGoroutine(runnableGoids)
 }
 
 // nextPreemptCall returns at which entry (1 or more) to a function outside the
 // standard library, counting from now, the next preemption happens.
 func (s *sched) nextPreemptCall() uint32 {
-	s.preemptCallDecided++
+	s.nextPreemptCallDecided++
 	return s.strategy.nextPreemptCall()
 }
 
 // addToFingerprint adds the number of decisions to the fingerprint. It is called
 // at the end of the run.
 func (s *sched) addToFingerprint() {
-	s.fingerprint.add("sched_next", s.decided)
-	s.fingerprint.add("sched_next_preempt_call", s.preemptCallDecided)
+	s.fingerprint.add("sched_next_goroutine", s.nextGoroutineDecided)
+	s.fingerprint.add("sched_next_preempt_call", s.nextPreemptCallDecided)
 }
 
 // --- strategies to choose the goroutine to run next ---
@@ -77,7 +77,7 @@ type schedStrategy interface {
 	// next returns the ID of the goroutine to run next out of runnableGoids (the
 	// IDs of the runnable goroutines). The first of runnableGoids is the one Go
 	// would normally choose.
-	next(runnableGoids []uint64) uint64
+	nextGoroutine(runnableGoids []uint64) uint64
 	// nextPreemptCall returns at which entry (1 or more) to a function outside
 	// the standard library, counting from now, the next preemption happens.
 	nextPreemptCall() uint32
@@ -88,7 +88,7 @@ type randomSchedStrategy struct {
 	rand *mathrand.Rand
 }
 
-func (s *randomSchedStrategy) next(runnableGoids []uint64) uint64 {
+func (s *randomSchedStrategy) nextGoroutine(runnableGoids []uint64) uint64 {
 	return runnableGoids[s.rand.IntN(len(runnableGoids))]
 }
 
@@ -108,7 +108,7 @@ func (s *randomSchedStrategy) nextPreemptCall() uint32 {
 // nothing; it serves, for example, as a baseline for other strategies.
 type fifoSchedStrategy struct{}
 
-func (fifoSchedStrategy) next(runnableGoids []uint64) uint64 {
+func (fifoSchedStrategy) nextGoroutine(runnableGoids []uint64) uint64 {
 	return runnableGoids[0]
 }
 

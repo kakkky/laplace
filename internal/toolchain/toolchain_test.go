@@ -243,10 +243,10 @@ func TestBuildPackageTest(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantWasm {
 				assert.True(t, bytes.HasPrefix(wasm, []byte("\x00asm")), "not a wasm module")
-				// The runtime under overlay/stdpkg imports laplace.sched_next, so the
+				// The runtime under overlay/stdpkg imports laplace.sched_next_goroutine, so the
 				// import shows that the overlay applied. A wasm import is a module
 				// name and a function name, each prefixed with its length.
-				assert.True(t, bytes.Contains(wasm, []byte("\x07laplace\x0asched_next")), "no import of laplace.sched_next")
+				assert.True(t, bytes.Contains(wasm, []byte("\x07laplace\x14sched_next_goroutine")), "no import of laplace.sched_next_goroutine")
 				// laplaceMayMoreStackPreempt is linked, and so its import is in the
 				// module, only when -gcflags makes function entries call it.
 				assert.Equal(t, tt.wantPreemptHook, bytes.Contains(wasm, []byte("\x07laplace\x17sched_next_preempt_call")), "import of laplace.sched_next_preempt_call")

@@ -201,7 +201,7 @@ func TestRun_WithSeed(t *testing.T) {
 		nowDecl   = `func TestA(t *testing.T) { t.Log(time.Now()) }`
 		sleepDecl = `func TestA(t *testing.T) { time.Sleep(time.Second) }`
 		// timersDecl logs the numbers of goroutines that sleep for different
-		// durations in the order they wake up. sched_next decides the order of
+		// durations in the order they wake up. sched_next_goroutine decides the order of
 		// goroutines that wake up at the same time.
 		timersDecl = `func TestA(t *testing.T) {
 			ch := make(chan int, 8)

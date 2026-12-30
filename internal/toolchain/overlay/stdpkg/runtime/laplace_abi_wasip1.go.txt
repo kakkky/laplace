@@ -7,11 +7,11 @@ import "unsafe"
 // internal/simulator/abi.go. This file is only in test binaries built by laplace,
 // so the host always has the module "laplace".
 
-// laplace_sched_next passes the IDs of the runnable goroutines (runnableLen of them
+// laplace_sched_next_goroutine passes the IDs of the runnable goroutines (runnableLen of them
 // at runnableGoids) and asks the host for the ID of the goroutine to run next.
 //
-//go:wasmimport laplace sched_next
-func laplace_sched_next(runnableGoids unsafe.Pointer, runnableLen uint32) uint64
+//go:wasmimport laplace sched_next_goroutine
+func laplace_sched_next_goroutine(runnableGoids unsafe.Pointer, runnableLen uint32) uint64
 
 // laplace_sched_next_preempt_call asks the host at which entry to a function
 // outside the standard library, counting from now, to preempt next.
