@@ -418,8 +418,10 @@ func (t *Toolchain) gcflags(importPath string, opts BuildOptions) ([]string, err
 	switch opts.Preempt {
 	case PreemptSync:
 	case PreemptCall:
-		// Call runtime.laplaceMayMoreStackPreempt at every function entry.
-		compileFlags = []string{"-d=maymorestack=runtime.laplaceMayMoreStackPreempt"}
+		// Call runtime.laplaceMayMoreStackPreempt at every function entry. -l
+		// disables inlining, which would remove the entries to small functions
+		// such as accessors and leave no place to preempt between them.
+		compileFlags = []string{"-l", "-d=maymorestack=runtime.laplaceMayMoreStackPreempt"}
 	}
 	if len(compileFlags) == 0 {
 		return nil, nil

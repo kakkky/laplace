@@ -394,7 +394,8 @@ func TestRun_WithSchedStrategy_Preemption(t *testing.T) {
 		// after calling audit, and fails if both withdraw and the balance goes
 		// negative. There is no synchronization point between the check and the
 		// withdrawal, so the other goroutine can get in only when one is preempted
-		// at the entry to audit.
+		// at the entry to audit. audit is small enough to be inlined, which would
+		// leave no entry to preempt at.
 		checkThenActDecl = `func TestA(t *testing.T) {
 			balance := 100
 			var wg sync.WaitGroup
@@ -416,7 +417,6 @@ func TestRun_WithSchedStrategy_Preemption(t *testing.T) {
 
 		var audited []int
 
-		//go:noinline
 		func audit(balance int) {
 			audited = append(audited, balance)
 		}`
