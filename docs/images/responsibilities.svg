@@ -10,6 +10,7 @@
     .sub { fill: #4b5563; font-size: 12px; }
     .bh { font-size: 12px; font-weight: 700; }
     .bd { font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .role { font-family: 'Noto Sans JP', 'Hiragino Sans', -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px; }
     .ext { fill: #1f2937; font-size: 12.5px; font-weight: 700; }
     .extsub { fill: #6b7280; font-size: 11.5px; }
     .lap { fill: #eef1fd; stroke: #4f63d2; }
@@ -84,41 +85,41 @@
   <rect class="card" x="170" y="132" width="488" height="84" rx="12" stroke-width="1"/>
   <text class="name" x="186" y="168">command</text>
   <text class="sub" x="186" y="190">CLI entry</text>
-  <rect class="pure" x="288" y="144" width="122" height="60" rx="9" stroke-width="1"/>
+  <rect class="pure" x="288" y="144" width="112" height="60" rx="9" stroke-width="1"/>
   <text class="bh pureh" x="300" y="168">Logic</text>
   <text class="bd pured" x="300" y="188">testOptions, …</text>
-  <rect class="orch" x="426" y="144" width="112" height="60" rx="9" stroke-width="1"/>
-  <text class="bh orchh" x="436" y="168">Orchestrator</text>
-  <text class="bd orchd" x="436" y="188">Run, runTest</text>
-  <rect class="adap" x="554" y="144" width="92" height="60" rx="9" stroke-width="1"/>
-  <text class="adaph" x="564" y="168">Adapter</text>
-  <text class="adapd" x="564" y="188">env, …</text>
+  <rect class="orch" x="416" y="144" width="112" height="60" rx="9" stroke-width="1"/>
+  <text class="bh orchh" x="426" y="168">Orchestrator</text>
+  <text class="bd orchd" x="426" y="188">Run, runTest</text>
+  <rect class="adap" x="544" y="144" width="102" height="60" rx="9" stroke-width="1"/>
+  <text class="adaph" x="554" y="168">Adapter</text>
+  <text class="adapd" x="554" y="188">env, …</text>
 
   <rect class="card" x="170" y="238" width="488" height="84" rx="12" stroke-width="1"/>
   <text class="name" x="186" y="274">toolchain</text>
   <text class="sub" x="186" y="296">Go builds</text>
-  <rect class="pure" x="288" y="250" width="122" height="60" rx="9" stroke-width="1"/>
+  <rect class="pure" x="288" y="250" width="112" height="60" rx="9" stroke-width="1"/>
   <text class="bh pureh" x="300" y="274">Logic</text>
-  <text class="bd pured" x="300" y="294">overlay, …</text>
-  <rect class="orch" x="426" y="250" width="112" height="60" rx="9" stroke-width="1"/>
-  <text class="bh orchh" x="436" y="274">Orchestrator</text>
-  <text class="bd orchd" x="436" y="294">Toolchain</text>
-  <rect class="adap" x="554" y="250" width="92" height="60" rx="9" stroke-width="1"/>
-  <text class="adaph" x="564" y="274">Adapter</text>
-  <text class="adapd" x="564" y="294">runCmd, …</text>
+  <text class="bd pured" x="300" y="294">goListParser, …</text>
+  <rect class="orch" x="416" y="250" width="112" height="60" rx="9" stroke-width="1"/>
+  <text class="bh orchh" x="426" y="274">Orchestrator</text>
+  <text class="bd orchd" x="426" y="294">Toolchain</text>
+  <rect class="adap" x="544" y="250" width="102" height="60" rx="9" stroke-width="1"/>
+  <text class="adaph" x="554" y="274">Adapter</text>
+  <text class="adapd" x="554" y="294">goCommander</text>
 
   <rect class="card" x="170" y="342" width="488" height="84" rx="12" stroke-width="1"/>
   <text class="name" x="186" y="378">simulator</text>
   <text class="sub" x="186" y="400">simulated runs</text>
-  <rect class="pure" x="288" y="354" width="122" height="60" rx="9" stroke-width="1"/>
+  <rect class="pure" x="288" y="354" width="112" height="60" rx="9" stroke-width="1"/>
   <text class="bh pureh" x="300" y="378">Logic</text>
   <text class="bd pured" x="300" y="398">simulatedWorld</text>
-  <rect class="orch" x="426" y="354" width="112" height="60" rx="9" stroke-width="1"/>
-  <text class="bh orchh" x="436" y="378">Orchestrator</text>
-  <text class="bd orchd" x="436" y="398">Simulator</text>
-  <rect class="adap" x="554" y="354" width="92" height="60" rx="9" stroke-width="1"/>
-  <text class="adaph" x="564" y="378">Adapter</text>
-  <text class="adapd" x="564" y="398">ABI, …</text>
+  <rect class="orch" x="416" y="354" width="112" height="60" rx="9" stroke-width="1"/>
+  <text class="bh orchh" x="426" y="378">Orchestrator</text>
+  <text class="bd orchd" x="426" y="398">Simulator</text>
+  <rect class="adap" x="544" y="354" width="102" height="60" rx="9" stroke-width="1"/>
+  <text class="adaph" x="554" y="378">Adapter</text>
+  <text class="adapd" x="554" y="398">wasmRuntime</text>
 
   <rect class="out" x="688" y="80" width="180" height="356" rx="14" stroke-width="1"/>
   <g class="iconout" stroke-width="1.5" transform="translate(704 96)">
@@ -145,18 +146,18 @@
   <path class="dash" stroke-width="1.4" stroke-dasharray="5 4" d="M 646 384 L 694 384"/>
   <polygon class="dah" points="702,384 692,379 692,389"/>
 
-  <path class="arrow" stroke-width="1.4" d="M 426 174 L 418 174"/>
-  <polygon class="ah" points="410,174 419,170 419,178"/>
-  <path class="arrow" stroke-width="1.4" d="M 538 174 L 546 174"/>
-  <polygon class="ah" points="554,174 545,170 545,178"/>
-  <path class="arrow" stroke-width="1.4" d="M 426 280 L 418 280"/>
-  <polygon class="ah" points="410,280 419,276 419,284"/>
-  <path class="arrow" stroke-width="1.4" d="M 538 280 L 546 280"/>
-  <polygon class="ah" points="554,280 545,276 545,284"/>
-  <path class="arrow" stroke-width="1.4" d="M 426 384 L 418 384"/>
-  <polygon class="ah" points="410,384 419,380 419,388"/>
-  <path class="arrow" stroke-width="1.4" d="M 538 384 L 546 384"/>
-  <polygon class="ah" points="554,384 545,380 545,388"/>
+  <path class="arrow" stroke-width="1.4" d="M 416 174 L 410 174"/>
+  <polygon class="ah" points="402,174 411,170 411,178"/>
+  <path class="arrow" stroke-width="1.4" d="M 528 174 L 536 174"/>
+  <polygon class="ah" points="544,174 535,170 535,178"/>
+  <path class="arrow" stroke-width="1.4" d="M 416 280 L 410 280"/>
+  <polygon class="ah" points="402,280 411,276 411,284"/>
+  <path class="arrow" stroke-width="1.4" d="M 528 280 L 536 280"/>
+  <polygon class="ah" points="544,280 535,276 535,284"/>
+  <path class="arrow" stroke-width="1.4" d="M 416 384 L 410 384"/>
+  <polygon class="ah" points="402,384 411,380 411,388"/>
+  <path class="arrow" stroke-width="1.4" d="M 528 384 L 536 384"/>
+  <polygon class="ah" points="544,384 535,380 535,388"/>
 
   <path class="arrow" stroke-width="1.6" d="M 118 174 L 162 174"/>
   <polygon class="ah" points="170,174 160,169 160,179"/>

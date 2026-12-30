@@ -25,20 +25,20 @@ A decision tangled in Orchestrator or Adapter is split out into Logic. The decis
 
 ### Parts of each package
 
-Each component (a type or a file) is one of the three kinds.
+Each component (a type or a file) is one of the three kinds. A component is represented by a struct with the same name as its file (for example, `gofile_change_applier.go` and `gofileChangeApplier`). The struct has a new (`newGofileChangeApplier`) and one entry method (`patch`) (one that holds resources also has a close, the counterpart of new). Two kinds may have more than one entry: the exported Orchestrator of a package (`Toolchain`, `Simulator`) has one for each operation called from outside, and the parts of the simulated world (`sched`, `clock`, `rand`, `fingerprint`) have one for each kind of request from the guest (for the clock: read, sleep and yield). Each file has only one role, written on the first line of the comment at the top of the file (for example, `// Logic: applies the changes in overlay/ to the Go source in $GOROOT/src.`). There is one Orchestrator per package. It makes the components below it in `New` and makes the flow with them. The components below are unexported, and other packages use them only through the Orchestrator (for example, the supported Go versions are shown through `Toolchain.CheckGoVersion`, not `goVersionManager`). A component may leave work to another component (received in new or made in new), and its own role stays the same (for example, the Adapter `goPatcher` leaves deciding how to apply changes to the Logic `gofileChangeApplier`).
 
 - command
   - Logic: the test options (`testOptions`, `enumFlag`) and the selection of tests with `-run` (`testFunc`)
   - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator and summarizing the results
   - Adapter: reading environment variables and writing the results to the output
 - toolchain
-  - Logic: applying the diffs of the overlay, and deciding which Go versions are supported
-  - Orchestrator: the methods of `Toolchain`, the flow of preparing the overlay and the compiler and building with the go command
-  - Adapter: `runCmd` (running the go command), and reading and writing the files of the overlay
+  - Logic: `gofileChangeApplier` (uses the .txt files in overlay as they are and applies the .diff files to the Go source), `goVersionManager` (manages the supported Go versions and decides whether the local Go is supported) and `goListParser` (reads the output of go list and narrows it down to the packages the test depends on)
+  - Orchestrator: `Toolchain` (`New` and its methods), the flow of preparing the patched Go, listing packages and building tests with the go command
+  - Adapter: `goPatcher` (prepares the patched Go in the cache, leaving deciding how to apply changes to `gofileChangeApplier`) and `goCommander` (builds and runs go commands)
 - simulator
   - Logic: `simulatedWorld` and its parts (`sched`, `clock`, `rand`, `fingerprint`)
   - Orchestrator: `Simulator`, the flow of making a world, running the wasm on wazero and summarizing the result
-  - Adapter: the ABI and the configuration of wazero. It passes the calls from the wasm (randomness, time, sleep, the goroutine to run next and so on) to `simulatedWorld` and returns its answers
+  - Adapter: `wasmRuntime` (compiles the test binary with wazero, runs one run connected to the simulated world and translates the exit code into a Status) and `abi` (registers the laplace ABI with wazero and translates calls from the wasm into calls to the parts of the simulated world)
 
 ## 3. Test levels and the pyramid
 
@@ -93,7 +93,7 @@ Test cases are derived from techniques, not from what comes to mind.
 
 - Only **entry points of responsibilities** are tested. An entry point of a responsibility is either
   - an exported entry point of a package (called from other packages), or
-  - the entry point of a unit of responsibility within a package. Each unit of responsibility has its own file, and the entry points of that file are tested
+  - an entry point of a unit of responsibility within a package. A unit of responsibility may be a file or a type, and files need not be split for it
 - Helpers used only within a unit of responsibility are not tested directly, but through its entry points
 - Dependencies are not replaced with fakes. Orchestrator and Adapter go through the real ones in integration tests
 - An Adapter that runs alone with only the real dependency has a small integration test at its entry point (for example, the Adapter that runs the go command). An Adapter that reaches its dependency only together with its Orchestrator is checked by the integration tests from the entry point of the Orchestrator (for example, the ABI registered with wazero)
