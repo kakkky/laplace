@@ -16,6 +16,13 @@ Flags:
 	    No tests, examples, or fuzz tests will be run. This will only list
 	    top-level tests. No subtests will be shown.
 
+	-preempt mode
+	    Where goroutines may be switched (default sync):
+	        sync  only at synchronization points, such as channel
+	              operations, locks and runtime.Gosched
+	        call  also at entries of functions outside the standard
+	              library, as the seed decides
+
 	-run regexp
 	    Run only those tests, examples, and fuzz tests matching the regular
 	    expression. For tests, the regular expression is split by unbracketed

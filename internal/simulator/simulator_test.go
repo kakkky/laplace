@@ -126,7 +126,7 @@ func TestRun(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			ctx := context.Background()
-			wasm, workDir := buildTestWasm(t, tt.testDecl)
+			wasm, workDir := buildTestWasm(t, tt.testDecl, toolchain.BuildOptions{})
 			sim, err := New(ctx, wasm, Config{WorkDir: workDir})
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
@@ -165,7 +165,7 @@ func TestRun_WithCache(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			wasm, _ := buildTestWasm(t, tt.testDecl)
+			wasm, _ := buildTestWasm(t, tt.testDecl, toolchain.BuildOptions{})
 			cacheDir := t.TempDir()
 			for range 2 {
 				sim, err := New(ctx, wasm, Config{CacheDir: cacheDir})
@@ -300,7 +300,7 @@ func TestRun_WithSeed(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			wasm, _ := buildTestWasm(t, tt.testDecl)
+			wasm, _ := buildTestWasm(t, tt.testDecl, toolchain.BuildOptions{})
 			sim, err := New(ctx, wasm, Config{})
 			require.NoError(t, err)
 			t.Cleanup(func() { sim.Close(ctx) })
@@ -329,7 +329,6 @@ func TestRun_WithSeed(t *testing.T) {
 // fingerprint).
 func TestRun_WithSchedStrategy(t *testing.T) {
 	const (
-		seeds = 100
 		// orderDecl records the order goroutines ran in and fails only when it is
 		// a, b, c. They start in the order c, b, a, so running them in the order
 		// they started (FIFO) gives cba and does not fail.
@@ -376,41 +375,161 @@ func TestRun_WithSchedStrategy(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			wasm, _ := buildTestWasm(t, tt.testDecl)
-			sim, err := New(ctx, wasm, Config{})
-			require.NoError(t, err)
-			t.Cleanup(func() { sim.Close(ctx) })
-
-			// failed is the run of the first failing seed, or nil if none fails.
-			var (
-				failed     *Result
-				failedSeed uint64
-			)
-			for seed := range uint64(seeds) {
-				res, err := sim.Run(ctx, RunOptions{Seed: seed, Strategy: tt.strategy})
-				require.NoError(t, err)
-				if res.Status == StatusFailed {
-					failed, failedSeed = &res, seed
-					break
-				}
-			}
-			require.Equal(t, tt.wantFailed, failed != nil)
-			if failed == nil {
-				return
-			}
-
-			replayed, err := sim.Run(ctx, RunOptions{Seed: failedSeed, Strategy: tt.strategy})
-			require.NoError(t, err)
-			assert.Equal(t, StatusFailed, replayed.Status)
-			assert.Equal(t, failed.Fingerprint, replayed.Fingerprint)
+			wasm, _ := buildTestWasm(t, tt.testDecl, toolchain.BuildOptions{})
+			assertSeedExploration(t, wasm, tt.strategy, tt.wantFailed)
 		})
 	}
 }
 
-// buildTestWasm builds for wasip1 the tests of a package with the single test
-// function declaration testDecl.
-func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) {
+// TestRun_WithSchedStrategy_Preemption checks that whether a strategy finds a
+// failure among seeds 0 to 99 depends on the toolchain.Preempt the test is built
+// with, which decides where the strategy is asked whether to preempt. A
+// check-then-act with a function call in between, but no synchronization point,
+// is found only when built with PreemptCall and explored with random (fifo never
+// preempts). A test calling a function with a large frame never fails with
+// PreemptCall, whatever the seed.
+func TestRun_WithSchedStrategy_Preemption(t *testing.T) {
+	const (
+		// checkThenActDecl runs two goroutines that check the balance and withdraw
+		// after calling audit, and fails if both withdraw and the balance goes
+		// negative. There is no synchronization point between the check and the
+		// withdrawal, so the other goroutine can get in only when one is preempted
+		// at the entry to audit.
+		checkThenActDecl = `func TestA(t *testing.T) {
+			balance := 100
+			var wg sync.WaitGroup
+			withdraw := func() {
+				defer wg.Done()
+				if balance >= 100 {
+					audit(balance)
+					balance -= 100
+				}
+			}
+			wg.Add(2)
+			go withdraw()
+			go withdraw()
+			wg.Wait()
+			if balance < 0 {
+				t.Fatalf("balance = %d", balance)
+			}
+		}
+
+		var audited []int
+
+		//go:noinline
+		func audit(balance int) {
+			audited = append(audited, balance)
+		}`
+		// largeFrameDecl calls a function with a 24KB frame from 4 goroutines.
+		// With preemption at function entries, the stack check of a function with
+		// a large frame overflows on stackPreempt in stackguard0 and overwrites
+		// memory below the stack. With the patched compiler, no seed fails.
+		largeFrameDecl = `func TestA(t *testing.T) {
+			var wg sync.WaitGroup
+			for i := range 4 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := range 50 {
+						largeFrame(i + j)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+
+		//go:noinline
+		func largeFrame(n int) int {
+			var a [24 << 10]byte
+			for i := range a {
+				a[i] = byte(n + i)
+			}
+			return int(a[n%len(a)])
+		}`
+	)
+	for _, tt := range []struct {
+		name     string
+		strategy string
+		preempt  toolchain.Preempt
+		testDecl string
+		// wantFailed is whether the test should fail (or abort) with any of seeds 0 to 99.
+		wantFailed bool
+	}{
+		{
+			name:       "strategy=random preempt=sync: check-then-act",
+			strategy:   schedStrategyRandom,
+			preempt:    toolchain.PreemptSync,
+			testDecl:   checkThenActDecl,
+			wantFailed: false,
+		},
+		{
+			name:       "strategy=random preempt=call: check-then-act",
+			strategy:   schedStrategyRandom,
+			preempt:    toolchain.PreemptCall,
+			testDecl:   checkThenActDecl,
+			wantFailed: true,
+		},
+		{
+			name:       "strategy=fifo preempt=call: check-then-act",
+			strategy:   schedStrategyFIFO,
+			preempt:    toolchain.PreemptCall,
+			testDecl:   checkThenActDecl,
+			wantFailed: false,
+		},
+		{
+			name:       "strategy=random preempt=call: large frame",
+			strategy:   schedStrategyRandom,
+			preempt:    toolchain.PreemptCall,
+			testDecl:   largeFrameDecl,
+			wantFailed: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wasm, _ := buildTestWasm(t, tt.testDecl, toolchain.BuildOptions{Preempt: tt.preempt})
+			assertSeedExploration(t, wasm, tt.strategy, tt.wantFailed)
+		})
+	}
+}
+
+// assertSeedExploration runs wasm with strategy and seeds 0 to 99 in order, and
+// checks that whether some seed fails (or aborts) matches wantFailed. If one
+// does, it runs the first such seed again and checks that the run is the same
+// (the same status and fingerprint).
+func assertSeedExploration(t *testing.T, wasm []byte, strategy string, wantFailed bool) {
+	t.Helper()
+	const seeds = 100
+	ctx := context.Background()
+	sim, err := New(ctx, wasm, Config{})
+	require.NoError(t, err)
+	t.Cleanup(func() { sim.Close(ctx) })
+
+	// failed is the run of the first failing seed, or nil if none fails.
+	var (
+		failed     *Result
+		failedSeed uint64
+	)
+	for seed := range uint64(seeds) {
+		res, err := sim.Run(ctx, RunOptions{Seed: seed, Strategy: strategy})
+		require.NoError(t, err)
+		if res.Status != StatusPassed {
+			failed, failedSeed = &res, seed
+			break
+		}
+	}
+	require.Equal(t, wantFailed, failed != nil)
+	if failed == nil {
+		return
+	}
+
+	replayed, err := sim.Run(ctx, RunOptions{Seed: failedSeed, Strategy: strategy})
+	require.NoError(t, err)
+	assert.Equal(t, failed.Status, replayed.Status)
+	assert.Equal(t, failed.Fingerprint, replayed.Fingerprint)
+}
+
+// buildTestWasm builds for wasip1, as opts says, the tests of a package with the
+// single test function declaration testDecl.
+func buildTestWasm(t *testing.T, testDecl string, opts toolchain.BuildOptions) (wasm []byte, workDir string) {
 	t.Helper()
 	workDir = testhelper.SetupTempModule(t, "m", map[string][]string{
 		"m_test.go": {
@@ -436,7 +555,7 @@ func buildTestWasm(t *testing.T, testDecl string) (wasm []byte, workDir string) 
 	})
 	tc, err := toolchain.New(workDir)
 	require.NoError(t, err)
-	wasm, err = tc.BuildPackageTest("m")
+	wasm, err = tc.BuildPackageTest("m", opts)
 	require.NoError(t, err)
 	return wasm, workDir
 }

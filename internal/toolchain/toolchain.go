@@ -339,9 +339,24 @@ var (
 	ErrBuildFailed = errs.New("build failed")
 )
 
-// BuildPackageTest builds the tests of the package for wasip1 and returns the
-// wasm module.
-func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error) {
+// Preempt is how finely goroutines may be preempted (-preempt).
+type Preempt int
+
+const (
+	// PreemptSync switches goroutines only at synchronization points (channels, mutexes, Gosched and so on).
+	PreemptSync Preempt = iota
+	// PreemptCall also preempts at entries to functions outside the standard library.
+	PreemptCall
+)
+
+// BuildOptions configures building tests. The zero value builds with PreemptSync.
+type BuildOptions struct {
+	Preempt Preempt
+}
+
+// BuildPackageTest builds the tests of the package for wasip1 as opts says and
+// returns the wasm module.
+func (t *Toolchain) BuildPackageTest(importPath string, opts BuildOptions) (wasm []byte, err error) {
 	// go test -c only writes to a file, so build into a temporary directory
 	// and read it back.
 	tmpDir, err := os.MkdirTemp("", "laplace-build-")
@@ -356,7 +371,13 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 		return nil, fmt.Errorf("overlay: %w", err)
 	}
 
-	cmd := t.wasip1GoCmd("test", "-c", "-overlay", overlayPath, "-o", wasmPath, importPath)
+	args := []string{"test", "-c", "-overlay", overlayPath, "-o", wasmPath}
+	gcflags, err := t.gcflags(importPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, gcflags...)
+	cmd := t.wasip1GoCmd(append(args, importPath)...)
 	stdout, err := runCmd(cmd)
 	if err != nil {
 		if !errors.Is(err, errCmdFailed) {
@@ -384,6 +405,34 @@ func (t *Toolchain) BuildPackageTest(importPath string) (wasm []byte, err error)
 	default:
 		return nil, err
 	}
+}
+
+// gcflags returns the -gcflags that, as opts says, add compiler flags to each
+// package outside the standard library that the tests of importPath depend on,
+// or nil if there are none to add. What laplace explores is the order the
+// user's code runs in, so the standard library (runtime included) is left as
+// it is. No package pattern means "outside the standard library" as all means
+// everything, so the packages are named one by one.
+func (t *Toolchain) gcflags(importPath string, opts BuildOptions) ([]string, error) {
+	var compileFlags []string
+	switch opts.Preempt {
+	case PreemptSync:
+	case PreemptCall:
+		// Call runtime.laplaceMayMoreStackPreempt at every function entry.
+		compileFlags = []string{"-d=maymorestack=runtime.laplaceMayMoreStackPreempt"}
+	}
+	if len(compileFlags) == 0 {
+		return nil, nil
+	}
+	deps, err := listDepPackages(t.wasip1GoCmd, importPath)
+	if err != nil {
+		return nil, err
+	}
+	var gcflags []string
+	for _, p := range deps {
+		gcflags = append(gcflags, "-gcflags="+p.ImportPath+"="+strings.Join(compileFlags, " "))
+	}
+	return gcflags, nil
 }
 
 // overlayStdPkg applies the changes to the standard library under

@@ -235,6 +235,25 @@ func TestRunTest(t *testing.T) {
 			},
 		},
 		{
+			name:    "preempt call",
+			args:    []string{"-preempt", "call", "./b", "-run", "B2"},
+			wantErr: ErrTestsFailed,
+			wantOutput: []string{
+				"--- FAIL: TestB2 (X.XXXs)",
+				"    b_test.go:4: boom",
+				"    seed: N",
+				"    reproduce: laplace test m/b -run '^TestB2$' -seed N -preempt call",
+				"FAIL",
+				"FAIL\tm/b\tX.XXXs",
+				"FAIL",
+			},
+		},
+		{
+			name:    "invalid preempt",
+			args:    []string{"-preempt", "never", "./a"},
+			wantErr: ErrInvalidUsage,
+		},
+		{
 			name:    "count below 1",
 			args:    []string{"-count", "0", "./a"},
 			wantErr: ErrInvalidUsage,

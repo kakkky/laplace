@@ -13,7 +13,7 @@ type simulatedWorld struct {
 	rand *rand
 	// clock is the guest's clock.
 	clock *clock
-	// sched decides the goroutine to run next.
+	// sched decides the goroutine to run next and when to preempt next.
 	sched *sched
 	// fingerprint is the fingerprint of this run.
 	fingerprint *fingerprint

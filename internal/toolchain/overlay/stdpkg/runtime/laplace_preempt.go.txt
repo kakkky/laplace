@@ -1,0 +1,34 @@
+package runtime
+
+// laplacePreemptCallCountdown is the number of entries to functions outside the
+// standard library left until the next preemption. At 0, the host is asked again.
+var laplacePreemptCallCountdown uint32
+
+// laplaceMayMoreStackPreempt is called at every entry to a function outside the
+// standard library built with -preempt call (-d=maymorestack). When the count
+// the host decided is reached, it sets stackPreempt, so that the stack check
+// right after it preempts through morestack.
+//
+// -d=maymorestack calls it before the stack check at function entry. Growing
+// the stack here would move it before the caller has set up its frame, so it is
+// nosplit, like mayMoreStackPreempt of the runtime.
+//
+// A nosplit function can call only functions that do not grow the stack, but
+// the wrapper of a wasmimport is generated with a frame size of 0 and has no
+// stack check, so it can be called.
+//
+//go:nosplit
+func laplaceMayMoreStackPreempt() {
+	gp := getg()
+	if gp == gp.m.g0 || gp == gp.m.gsignal {
+		return
+	}
+	if laplacePreemptCallCountdown == 0 {
+		laplacePreemptCallCountdown = laplace_sched_next_preempt_call()
+	}
+	laplacePreemptCallCountdown--
+	// Leave a poisoned stack guard (stackPoisonMin or above) as it is.
+	if laplacePreemptCallCountdown == 0 && gp.stackguard0 < stackPoisonMin {
+		gp.stackguard0 = stackPreempt
+	}
+}

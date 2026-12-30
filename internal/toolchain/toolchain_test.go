@@ -158,8 +158,12 @@ func TestBuildPackageTest(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		files    map[string][]string
+		opts     BuildOptions
 		wantErr  error
 		wantWasm bool
+		// wantPreemptHook is whether the hook at function entries
+		// (laplaceMayMoreStackPreempt) calls sched_next_preempt_call of the host.
+		wantPreemptHook bool
 	}{
 		{
 			name: "with tests",
@@ -171,6 +175,19 @@ func TestBuildPackageTest(t *testing.T) {
 				},
 			},
 			wantWasm: true,
+		},
+		{
+			name: "preempt call",
+			files: map[string][]string{
+				"a_test.go": {
+					`package m`,
+					`import "testing"`,
+					`func TestA(t *testing.T) {}`,
+				},
+			},
+			opts:            BuildOptions{Preempt: PreemptCall},
+			wantWasm:        true,
+			wantPreemptHook: true,
 		},
 		{
 			name: "cgo",
@@ -222,7 +239,7 @@ func TestBuildPackageTest(t *testing.T) {
 			tc, err := New(workDir)
 			require.NoError(t, err)
 
-			wasm, err := tc.BuildPackageTest("m")
+			wasm, err := tc.BuildPackageTest("m", tt.opts)
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantWasm {
 				assert.True(t, bytes.HasPrefix(wasm, []byte("\x00asm")), "not a wasm module")
@@ -230,6 +247,9 @@ func TestBuildPackageTest(t *testing.T) {
 				// import shows that the overlay applied. A wasm import is a module
 				// name and a function name, each prefixed with its length.
 				assert.True(t, bytes.Contains(wasm, []byte("\x07laplace\x0asched_next")), "no import of laplace.sched_next")
+				// laplaceMayMoreStackPreempt is linked, and so its import is in the
+				// module, only when -gcflags makes function entries call it.
+				assert.Equal(t, tt.wantPreemptHook, bytes.Contains(wasm, []byte("\x07laplace\x17sched_next_preempt_call")), "import of laplace.sched_next_preempt_call")
 			} else {
 				assert.Nil(t, wasm)
 			}

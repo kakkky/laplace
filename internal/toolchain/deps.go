@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// depPackage is what Wasip1IncompatiblePackages needs of a package that go
-// list -deps reports.
+// depPackage is what the callers of listDepPackages (Wasip1IncompatiblePackages
+// and BuildPackageTest) need of a package that go list -deps reports.
 type depPackage struct {
 	ImportPath string
 	Standard   bool

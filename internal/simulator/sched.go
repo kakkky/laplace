@@ -2,17 +2,21 @@ package simulator
 
 import (
 	"fmt"
+	"math"
 	mathrand "math/rand/v2"
 )
 
 // --- sched ---
 
-// sched answers the guest's sched_next by deciding the goroutine to run next. It
-// leaves the choice to a schedStrategy.
+// sched answers the guest's sched_next by deciding the goroutine to run next,
+// and sched_next_preempt_call by deciding when to preempt. It leaves the choices to a
+// schedStrategy.
 type sched struct {
 	strategy schedStrategy
 	// decided is how many times it has decided the goroutine to run next.
 	decided int64
+	// preemptCallDecided is how many times it has decided when to preempt next.
+	preemptCallDecided int64
 	// fingerprint is where decided is added at the end of the run.
 	fingerprint *fingerprint
 }
@@ -38,10 +42,18 @@ func (s *sched) next(runnableGoids []uint64) uint64 {
 	return s.strategy.next(runnableGoids)
 }
 
+// nextPreemptCall returns at which entry (1 or more) to a function outside the
+// standard library, counting from now, the next preemption happens.
+func (s *sched) nextPreemptCall() uint32 {
+	s.preemptCallDecided++
+	return s.strategy.nextPreemptCall()
+}
+
 // addToFingerprint adds the number of decisions to the fingerprint. It is called
 // at the end of the run.
 func (s *sched) addToFingerprint() {
 	s.fingerprint.add("sched_next", s.decided)
+	s.fingerprint.add("sched_next_preempt_call", s.preemptCallDecided)
 }
 
 // --- strategies to choose the goroutine to run next ---
@@ -55,6 +67,10 @@ const (
 	schedStrategyFIFO = "fifo"
 )
 
+// preemptCallDenom is the denominator of 1/preemptCallDenom, the chance that
+// randomSchedStrategy preempts at each function entry.
+const preemptCallDenom = 8
+
 // schedStrategy is a search strategy that chooses the goroutine to run next among
 // the runnable ones. One is made per run from its seed.
 type schedStrategy interface {
@@ -62,6 +78,9 @@ type schedStrategy interface {
 	// IDs of the runnable goroutines). The first of runnableGoids is the one Go
 	// would normally choose.
 	next(runnableGoids []uint64) uint64
+	// nextPreemptCall returns at which entry (1 or more) to a function outside
+	// the standard library, counting from now, the next preemption happens.
+	nextPreemptCall() uint32
 }
 
 // randomSchedStrategy chooses uniformly among the runnable goroutines.
@@ -73,6 +92,17 @@ func (s *randomSchedStrategy) next(runnableGoids []uint64) uint64 {
 	return runnableGoids[s.rand.IntN(len(runnableGoids))]
 }
 
+// nextPreemptCall draws the number of entries until the next preemption from a
+// geometric distribution, so that each function entry preempts with chance
+// 1/preemptCallDenom.
+func (s *randomSchedStrategy) nextPreemptCall() uint32 {
+	n := uint32(1)
+	for s.rand.IntN(preemptCallDenom) != 0 {
+		n++
+	}
+	return n
+}
+
 // fifoSchedStrategy always chooses the goroutine Go would normally choose (the
 // first one). It runs goroutines in the same order as plain Go and so explores
 // nothing; it serves, for example, as a baseline for other strategies.
@@ -80,4 +110,9 @@ type fifoSchedStrategy struct{}
 
 func (fifoSchedStrategy) next(runnableGoids []uint64) uint64 {
 	return runnableGoids[0]
+}
+
+// nextPreemptCall returns a count that is never reached in practice, so that it never preempts, as plain Go does.
+func (fifoSchedStrategy) nextPreemptCall() uint32 {
+	return math.MaxUint32
 }

@@ -31,6 +31,8 @@ type testOptions struct {
 	count int
 	// seed is the first seed. Without -seed, parseTestArgs draws it at random.
 	seed uint64
+	// preempt is where goroutines may be preempted (-preempt).
+	preempt *enumFlag[toolchain.Preempt]
 	// checkDeterminism runs each seed twice to check that the runs are the same.
 	// It is not a flag but a diagnostic setting that runTest takes from the
 	// environment variable LAPLACE_CHECK_DETERMINISM=1.
@@ -88,6 +90,11 @@ func parseTestArgs(args []string) (testOpts testOptions, patterns []string, err 
 	fs.IntVar(&testOpts.count, "count", 1, "")
 	// A random first seed is kept short enough to type in a reproduce command.
 	fs.Uint64Var(&testOpts.seed, "seed", rand.Uint64N(1_000_000_000), "")
+	testOpts.preempt = newEnumFlag("sync", []enumOption[toolchain.Preempt]{
+		{"sync", toolchain.PreemptSync},
+		{"call", toolchain.PreemptCall},
+	})
+	fs.Var(testOpts.preempt, "preempt", "")
 
 	usageError := func(err error) error {
 		if errors.Is(err, flag.ErrHelp) {
@@ -116,6 +123,63 @@ func parseTestArgs(args []string) (testOpts testOptions, patterns []string, err 
 	return testOpts, patterns, nil
 }
 
+// reproduceFlags returns the flags of a command that reproduces the run of the
+// tests of runPattern with seed. Flags at their defaults are left out.
+func (o testOptions) reproduceFlags(runPattern string, seed uint64) string {
+	flags := fmt.Sprintf("-run '%s' -seed %d", runPattern, seed)
+	switch o.preempt.value {
+	case toolchain.PreemptSync:
+	case toolchain.PreemptCall:
+		flags += " -preempt " + o.preempt.String()
+	}
+	return flags
+}
+
+// enumOption is one of the names an enumFlag takes, with its value.
+type enumOption[T comparable] struct {
+	name  string
+	value T
+}
+
+// enumFlag is a flag that takes one of a fixed set of names. It implements
+// flag.Value, so FlagSet.Var takes it, checks the name and turns it into its
+// value. String returns the name of the current value, which can go as it is
+// into a command that reproduces a failure.
+type enumFlag[T comparable] struct {
+	options []enumOption[T]
+	value   T
+}
+
+// newEnumFlag makes an enumFlag that takes one of options and starts with the value of def.
+func newEnumFlag[T comparable](def string, options []enumOption[T]) *enumFlag[T] {
+	f := &enumFlag[T]{options: options}
+	if err := f.Set(def); err != nil {
+		panic(err)
+	}
+	return f
+}
+
+func (f *enumFlag[T]) Set(name string) error {
+	var names []string
+	for _, opt := range f.options {
+		if opt.name == name {
+			f.value = opt.value
+			return nil
+		}
+		names = append(names, opt.name)
+	}
+	return fmt.Errorf("want %s", strings.Join(names, " or "))
+}
+
+func (f *enumFlag[T]) String() string {
+	for _, opt := range f.options {
+		if opt.value == f.value {
+			return opt.name
+		}
+	}
+	return ""
+}
+
 // --- Per package ---
 
 // handleTestPackage builds the tests of pkg and loads them into a simulator,
@@ -123,7 +187,7 @@ func parseTestArgs(args []string) (testOpts testOptions, patterns []string, err 
 // results of running them otherwise. It reports whether everything passed.
 func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolchain.Package, testOpts testOptions, cacheDir string, w io.Writer) bool {
 	start := time.Now()
-	wasm, err := tc.BuildPackageTest(pkg.ImportPath)
+	wasm, err := tc.BuildPackageTest(pkg.ImportPath, toolchain.BuildOptions{Preempt: testOpts.preempt.value})
 	if err != nil {
 		// A package that cannot build because of code that wasip1 lacks is
 		// skipped rather than failed.
@@ -298,7 +362,7 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 		default:
 			fmt.Fprintf(w, "laplace: %s is not deterministic: replaying seed %d gave a different result\n", test.name, nondeterministicSeed)
 		}
-		fmt.Fprintf(w, "    reproduce: LAPLACE_CHECK_DETERMINISM=1 laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), nondeterministicSeed)
+		fmt.Fprintf(w, "    reproduce: LAPLACE_CHECK_DETERMINISM=1 laplace test %s %s\n", pkg.ImportPath, testOpts.reproduceFlags(test.runPattern(), nondeterministicSeed))
 		return false
 	case failedCount > 0:
 		switch {
@@ -320,7 +384,7 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 		default:
 			fmt.Fprintf(w, "    seed: %d\n", failedSeed)
 		}
-		fmt.Fprintf(w, "    reproduce: laplace test %s -run '%s' -seed %d\n", pkg.ImportPath, test.runPattern(), failedSeed)
+		fmt.Fprintf(w, "    reproduce: laplace test %s %s\n", pkg.ImportPath, testOpts.reproduceFlags(test.runPattern(), failedSeed))
 		return false
 	default:
 		if testOpts.verbose {

@@ -12,3 +12,9 @@ import "unsafe"
 //
 //go:wasmimport laplace sched_next
 func laplace_sched_next(runnableGoids unsafe.Pointer, runnableLen uint32) uint64
+
+// laplace_sched_next_preempt_call asks the host at which entry to a function
+// outside the standard library, counting from now, to preempt next.
+//
+//go:wasmimport laplace sched_next_preempt_call
+func laplace_sched_next_preempt_call() uint32

@@ -22,6 +22,12 @@ var abiFuncs = []abiFunc{
 		results: []api.ValueType{i64},
 		call:    schedNext,
 	},
+	// sched_next_preempt_call() uint32
+	{
+		name:    "sched_next_preempt_call",
+		results: []api.ValueType{i32},
+		call:    schedNextPreemptCall,
+	},
 }
 
 // schedNext translates sched_next(runnableGoids *uint64, runnableLen uint32) uint64.
@@ -38,4 +44,11 @@ func schedNext(w *simulatedWorld, m api.Module, stack []uint64) {
 		runnableGoids[i] = binary.LittleEndian.Uint64(runnableGoidsBytes[i*8:])
 	}
 	stack[0] = w.sched.next(runnableGoids)
+}
+
+// schedNextPreemptCall translates sched_next_preempt_call() uint32. It lets
+// w.sched decide at which entry to a function outside the standard library the
+// next preemption happens.
+func schedNextPreemptCall(w *simulatedWorld, m api.Module, stack []uint64) {
+	stack[0] = api.EncodeU32(w.sched.nextPreemptCall())
 }
