@@ -1,3 +1,5 @@
+// Logic: makes from a seed a separate random stream for each use.
+
 package simulator
 
 import (

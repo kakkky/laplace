@@ -2,12 +2,8 @@ package simulator
 
 import (
 	"context"
-	"fmt"
-	"io/fs"
-	"path/filepath"
 	"regexp"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,196 +12,27 @@ import (
 	"github.com/kakkky/laplace/internal/toolchain"
 )
 
+// TestNew checks that New returns an error for wasm that is not a test binary. The details of
+// compiling are checked in TestNewWasmRuntime.
 func TestNew(t *testing.T) {
 	t.Parallel()
-	wasm, _ := buildTestWasm(t, []string{"func TestPass(t *testing.T) {}"}, toolchain.BuildOptions{})
-	for _, tt := range []struct {
-		name    string
-		wasm    []byte
-		wantErr bool
-	}{
-		{
-			name:    "a test binary: compiled",
-			wasm:    wasm,
-			wantErr: false,
-		},
-		{
-			name:    "not wasm: an error",
-			wasm:    []byte("not wasm"),
-			wantErr: true,
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			sim, err := New(ctx, tt.wasm, Config{})
-			if tt.wantErr {
-				assert.Error(t, err)
-				assert.Nil(t, sim)
-				return
-			}
-			require.NoError(t, err)
-			assert.NoError(t, sim.Close(ctx))
-		})
-	}
+	sim, err := New(context.Background(), []byte("not wasm"), Config{})
+	assert.Error(t, err)
+	assert.Nil(t, sim)
 }
 
+// TestSimulator_Run checks that the Result of one run gathers how it ended, the output and the
+// fingerprint. The details of running are checked in TestWasmRuntime_Run.
 func TestSimulator_Run(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name       string
-		testDecl   string
-		opts       RunOptions
-		wantStatus Status
-		wantOutput []string
-	}{
-		{
-			name:       "work dir",
-			testDecl:   `func TestWorkDir(t *testing.T) { b, _ := os.ReadFile("go.mod"); t.Log(string(b)) }`,
-			opts:       RunOptions{Verbose: true},
-			wantStatus: StatusPassed,
-			wantOutput: []string{"module m"},
-		},
-		{
-			name:       "fail",
-			testDecl:   `func TestFail(t *testing.T) { t.Fatal("boom") }`,
-			wantStatus: StatusFailed,
-			wantOutput: []string{"--- FAIL: TestFail", "boom", "FAIL"},
-		},
-		{
-			name:       "panic",
-			testDecl:   `func TestPanic(t *testing.T) { panic("boom") }`,
-			wantStatus: StatusAborted,
-			wantOutput: []string{"panic: boom"},
-		},
-		{
-			name:       "args",
-			testDecl:   "func TestPass(t *testing.T) {}",
-			opts:       RunOptions{Verbose: true},
-			wantStatus: StatusPassed,
-			wantOutput: []string{"=== RUN   TestPass", "--- PASS: TestPass", "PASS"},
-		},
-		{
-			name: "sleep",
-			testDecl: `func TestSleep(t *testing.T) {
-				start := time.Now()
-				time.Sleep(24 * time.Hour)
-				if d := time.Since(start); d < 24*time.Hour {
-					t.Fatal("monotonic clock advanced", d)
-				}
-				if d := time.Now().Round(0).Sub(start.Round(0)); d < 24*time.Hour {
-					t.Fatal("wall clock advanced", d)
-				}
-			}`,
-			wantStatus: StatusPassed,
-		},
-		{
-			name: "poll until deadline",
-			testDecl: `func TestPollUntilDeadline(t *testing.T) {
-				deadline := time.Now().Add(time.Second)
-				for time.Now().Before(deadline) {
-				}
-			}`,
-			wantStatus: StatusPassed,
-		},
-		{
-			name: "spin on Gosched while sleeping",
-			testDecl: `func TestSpinOnGosched(t *testing.T) {
-				done := make(chan struct{})
-				go func() {
-					time.Sleep(time.Second)
-					close(done)
-				}()
-				for {
-					select {
-					case <-done:
-						return
-					default:
-						runtime.Gosched()
-					}
-				}
-			}`,
-			wantStatus: StatusPassed,
-		},
-		{
-			// After signal.Notify, the runtime on wasip1 waits for signals by
-			// spinning on sched_yield instead of sleeping in poll_oneoff. Unless
-			// the clock advances on reads or on sched_yield, the timer never
-			// fires and the test hangs.
-			name: "wait for a signal until a timer fires",
-			testDecl: `func TestWaitForSignal(t *testing.T) {
-				c := make(chan os.Signal, 1)
-				signal.Notify(c, os.Interrupt)
-				select {
-				case <-c:
-					t.Fatal("got a signal")
-				case <-time.After(time.Second):
-				}
-			}`,
-			wantStatus: StatusPassed,
-		},
-	}
-	var decls []string
-	for _, tt := range tests {
-		decls = append(decls, tt.testDecl)
-	}
 	ctx := context.Background()
-	wasm, workDir := buildTestWasm(t, decls, toolchain.BuildOptions{})
-	sim := newTestSimulator(t, wasm, Config{WorkDir: workDir})
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			opts := tt.opts
-			opts.RunPattern = runPatternOf(t, tt.testDecl)
-			res, err := sim.Run(ctx, opts)
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantStatus, res.Status)
-			for _, want := range tt.wantOutput {
-				assert.Contains(t, string(res.Output), want)
-			}
-		})
-	}
-}
-
-// TestSimulator_Run_HostEnv checks that the guest sees the environment variables of
-// the host. It is apart from the parallel tests because t.Setenv changes the
-// environment of the whole process.
-func TestSimulator_Run_HostEnv(t *testing.T) {
-	t.Setenv("LAPLACE_TEST_ENV", "from host")
-	ctx := context.Background()
-	wasm, _ := buildTestWasm(t, []string{`func TestEnv(t *testing.T) { t.Log(os.Getenv("LAPLACE_TEST_ENV")) }`}, toolchain.BuildOptions{})
+	wasm, _ := buildTestWasm(t, []string{`func TestFail(t *testing.T) { t.Fatal("boom") }`}, toolchain.BuildOptions{})
 	sim := newTestSimulator(t, wasm, Config{})
-	res, err := sim.Run(ctx, RunOptions{Verbose: true})
+	res, err := sim.Run(ctx, RunOptions{Seed: 7})
 	require.NoError(t, err)
-	assert.Equal(t, StatusPassed, res.Status)
-	assert.Contains(t, string(res.Output), "from host")
-}
-
-// TestSimulator_Run_Cache runs twice with the same cache directory. The first run
-// writes the compiled module to the empty cache, and the second only reads it,
-// without writing it again, and behaves the same.
-func TestSimulator_Run_Cache(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	wasm, _ := buildTestWasm(t, []string{"func TestPass(t *testing.T) {}"}, toolchain.BuildOptions{})
-	cacheDir := t.TempDir()
-	// run makes a Simulator with cacheDir, runs it once and closes it.
-	run := func() {
-		sim, err := New(ctx, wasm, Config{CacheDir: cacheDir})
-		require.NoError(t, err)
-		res, err := sim.Run(ctx, RunOptions{})
-		require.NoError(t, err)
-		require.NoError(t, sim.Close(ctx))
-		assert.Equal(t, StatusPassed, res.Status)
-		assert.Contains(t, string(res.Output), "PASS")
-	}
-
-	require.Empty(t, cacheFiles(t, cacheDir), "the cache is empty before the first run")
-	run()
-	written := cacheFiles(t, cacheDir)
-	assert.NotEmpty(t, written, "the first run writes the cache")
-	run()
-	assert.Equal(t, written, cacheFiles(t, cacheDir), "the second run reads the cache without writing it again")
+	assert.Equal(t, StatusFailed, res.Status)
+	assert.Contains(t, string(res.Output), "--- FAIL: TestFail")
+	assert.NotZero(t, res.Fingerprint)
 }
 
 // TestSimulator_Run_Seed checks by Result.Fingerprint that RunOptions.Seed decides the
@@ -627,27 +454,4 @@ func runPatternOf(t *testing.T, testDecl string) string {
 	m := testFuncNameRe.FindStringSubmatch(testDecl)
 	require.NotNil(t, m, "no test function at the start of the declaration: %s", testDecl)
 	return "^" + m[1] + "$"
-}
-
-// cacheFiles maps the relative path of each file under dir to its size and modification time.
-func cacheFiles(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		files[rel] = fmt.Sprintf("%d %s", info.Size(), info.ModTime().Format(time.RFC3339Nano))
-		return nil
-	})
-	require.NoError(t, err)
-	return files
 }

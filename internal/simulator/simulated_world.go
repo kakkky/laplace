@@ -1,3 +1,6 @@
+// Logic: assembles the parts of the simulated world from one seed, and finalizes the fingerprint
+// of the run.
+
 package simulator
 
 import (

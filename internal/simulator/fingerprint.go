@@ -1,3 +1,5 @@
+// Logic: makes a fingerprint from the decisions and the result of a run.
+
 package simulator
 
 import (

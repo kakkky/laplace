@@ -1,10 +1,8 @@
+// Logic: decides how the simulated clock advances.
+
 package simulator
 
-import (
-	"time"
-
-	"github.com/tetratelabs/wazero/sys"
-)
+import "time"
 
 const (
 	// epoch is where the monotonic clock starts (2026-01-01T00:00:00Z).
@@ -22,9 +20,6 @@ const (
 	// depends on the date or the phase of a second (such as a cron job at midnight
 	// on January 1) sees a different date and time per seed.
 	wallOffsetRange = uint64(366 * 24 * time.Hour)
-	// clockResolution answers the guest's clock_res_get: 1ns, as clock returns
-	// nanoseconds as they are.
-	clockResolution = sys.ClockResolution(1)
 )
 
 // clock is the guest's clock. When the guest sleeps, it skips the time instead of

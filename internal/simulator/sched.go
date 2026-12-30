@@ -1,3 +1,5 @@
+// Logic: decides the goroutine to run next and the function entry to preempt at next.
+
 package simulator
 
 import (
