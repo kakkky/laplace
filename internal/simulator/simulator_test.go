@@ -360,6 +360,39 @@ func TestSimulator_Run_SchedStrategy_Preemption(t *testing.T) {
 	}
 }
 
+// TestSimulator_Run_MemProfile checks that the runtime does not crash when the memory profiler
+// unwinds g0 under mcall. With many goroutines going to sleep, park_m grows the timer heap under
+// mcall (on the system stack), and a sample taken there unwinds g0 past mcall. On wasm, the g
+// passed to mcall is where the return PC would be, so unless unwinding stops at mcall, it crashes
+// with invalid runtime symbol table. The large heap places g where its address looks like a real PC.
+func TestSimulator_Run_MemProfile(t *testing.T) {
+	t.Parallel()
+	const memProfileDecl = `func TestSleepersWithMemProfile(t *testing.T) {
+		defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
+		runtime.MemProfileRate = 1
+		sink = make([]byte, 300<<20)
+		var wg sync.WaitGroup
+		for i := range 20000 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				time.Sleep(time.Duration(i) * time.Millisecond)
+			}()
+		}
+		wg.Wait()
+		sink = nil
+		// The linker leaves memory profiling out of binaries that never read it.
+		runtime.MemProfile(nil, false)
+	}
+
+	var sink []byte`
+	wasm, _ := buildTestWasm(t, []string{memProfileDecl}, toolchain.BuildOptions{})
+	sim := newTestSimulator(t, wasm, Config{})
+	res, err := sim.Run(context.Background(), RunOptions{Seed: 1, RunPattern: runPatternOf(t, memProfileDecl)})
+	require.NoError(t, err)
+	assert.Equal(t, StatusPassed, res.Status, "output:\n%s", res.Output)
+}
+
 // assertSeedExploration runs the tests of sim that match runPattern with
 // strategy and seeds 0 to 99 in order, and checks that whether some seed fails
 // (or aborts) matches wantFailed. If one does, it runs the first such seed again
