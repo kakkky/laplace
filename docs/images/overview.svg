@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 472" font-family="'Noto Sans JP', 'Hiragino Sans', -apple-system, BlinkMacSystemFont, sans-serif">
+  <style>
+    .page { fill: #ffffff; }
+    .frame { fill: #fafbfc; stroke: #e4e7ec; }
+    .title { fill: #1f2937; font-size: 15px; font-weight: 700; }
+    .labelsub { fill: #6b7280; font-size: 12px; }
+    .card { fill: #ffffff; stroke: #e1e5ea; }
+    .name { fill: #111827; font-size: 15px; font-weight: 700; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .sub { fill: #4b5563; font-size: 12px; }
+    .num { fill: #4f63d2; font-size: 12px; font-weight: 700; }
+    .ext { fill: #1f2937; font-size: 12.5px; font-weight: 700; }
+    .extsub { fill: #6b7280; font-size: 11.5px; }
+    .lap { fill: #eef1fd; stroke: #4f63d2; }
+    .out { fill: #f4f5f7; stroke: #d5d9df; }
+    .pill { fill: #f6f7f9; stroke: #d6dbe2; }
+    .fn { fill: #374151; font-size: 10.5px; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .file { fill: #eef1fd; stroke: #4f63d2; }
+    .filetext { fill: #2f3fa8; font-size: 10.5px; font-weight: 700; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .arrow { stroke: #4f63d2; fill: none; }
+    .ah { fill: #4f63d2; }
+    .dash { stroke: #9ca3af; fill: none; }
+    .dah { fill: #9ca3af; }
+    @media (prefers-color-scheme: dark) {
+      .page { fill: #0d1117; }
+      .frame { fill: #11161d; stroke: #2a313c; }
+      .title, .ext { fill: #e6edf3; }
+      .labelsub, .extsub { fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; }
+      .name { fill: #e6edf3; }
+      .sub { fill: #9aa4b2; }
+      .num { fill: #8b9cf4; }
+      .lap, .file { fill: #161d38; stroke: #8b9cf4; }
+      .filetext { fill: #b4c0fa; }
+      .out { fill: #151a21; stroke: #30363d; }
+      .pill { fill: #1c2129; stroke: #30363d; }
+      .fn { fill: #c9d1d9; }
+      .arrow { stroke: #8b9cf4; }
+      .ah { fill: #8b9cf4; }
+      .dash { stroke: #6e7681; }
+      .dah { fill: #6e7681; }
+    }
+  </style>
+
+  <rect class="page" width="900" height="472"/>
+  <rect class="frame" x="16" y="16" width="868" height="440" rx="16" stroke-width="1"/>
+  <text class="title" x="44" y="54">laplace test — build once per package, run once per test × seed</text>
+
+  <!-- 1 command: parse -->
+  <rect class="card" x="34" y="88" width="132" height="210" rx="12" stroke-width="1"/>
+  <circle class="lap" cx="58" cy="116" r="11" stroke-width="1.5"/>
+  <text class="num" x="58" y="120.5" text-anchor="middle">1</text>
+  <text class="name" x="78" y="121">command</text>
+  <text class="sub" x="52" y="150">parse args</text>
+  <text class="sub" x="52" y="168">into test options</text>
+  <rect class="pill" x="52" y="256" width="104" height="20" rx="10" stroke-width="1"/>
+  <text class="fn" x="104" y="270" text-anchor="middle">testArgsParser</text>
+
+  <!-- 2 toolchain: build -->
+  <rect class="card" x="192" y="88" width="180" height="210" rx="12" stroke-width="1"/>
+  <circle class="lap" cx="216" cy="116" r="11" stroke-width="1.5"/>
+  <text class="num" x="216" y="120.5" text-anchor="middle">2</text>
+  <text class="name" x="236" y="121">toolchain</text>
+  <text class="sub" x="210" y="150">prepare patched Go</text>
+  <text class="sub" x="210" y="168">in the cache,</text>
+  <text class="sub" x="210" y="186">go list the package,</text>
+  <text class="sub" x="210" y="204">build the test binary</text>
+  <text class="sub" x="210" y="222">for wasip1</text>
+  <rect class="pill" x="210" y="256" width="118" height="20" rx="10" stroke-width="1"/>
+  <text class="fn" x="269" y="270" text-anchor="middle">BuildPackageTest</text>
+
+  <!-- 3 simulator: run -->
+  <rect class="card" x="452" y="88" width="212" height="210" rx="12" stroke-width="1"/>
+  <circle class="lap" cx="476" cy="116" r="11" stroke-width="1.5"/>
+  <text class="num" x="476" y="120.5" text-anchor="middle">3</text>
+  <text class="name" x="496" y="121">simulator</text>
+  <text class="sub" x="470" y="150">compile once with wazero,</text>
+  <text class="sub" x="470" y="168">then Run for each</text>
+  <text class="sub" x="470" y="186">top-level test × seed</text>
+  <text class="sub" x="470" y="204">(seed, seed+1, … ×count)</text>
+  <text class="sub" x="470" y="222">each run gets a fresh</text>
+  <text class="sub" x="470" y="240">simulated world</text>
+  <rect class="pill" x="470" y="256" width="98" height="20" rx="10" stroke-width="1"/>
+  <text class="fn" x="519" y="270" text-anchor="middle">Simulator.Run</text>
+
+  <!-- 4 command: summarize -->
+  <rect class="card" x="690" y="88" width="176" height="210" rx="12" stroke-width="1"/>
+  <circle class="lap" cx="714" cy="116" r="11" stroke-width="1.5"/>
+  <text class="num" x="714" y="120.5" text-anchor="middle">4</text>
+  <text class="name" x="734" y="121">command</text>
+  <text class="sub" x="708" y="150">summarize like go test:</text>
+  <text class="sub" x="708" y="168">ok / FAIL,</text>
+  <text class="sub" x="708" y="186">the first failing seed</text>
+  <text class="sub" x="708" y="204">+ reproduce command</text>
+  <rect class="pill" x="708" y="256" width="104" height="20" rx="10" stroke-width="1"/>
+  <text class="fn" x="760" y="270" text-anchor="middle">testFuncResult</text>
+
+  <!-- flow -->
+  <path class="arrow" stroke-width="1.6" d="M 166 193 L 184 193"/>
+  <polygon class="ah" points="192,193 182,188 182,198"/>
+  <rect class="file" x="378" y="160" width="68" height="20" rx="6" stroke-width="1"/>
+  <text class="filetext" x="412" y="174" text-anchor="middle">test.wasm</text>
+  <path class="arrow" stroke-width="1.6" d="M 372 193 L 444 193"/>
+  <polygon class="ah" points="452,193 442,188 442,198"/>
+  <path class="arrow" stroke-width="1.6" d="M 664 193 L 682 193"/>
+  <polygon class="ah" points="690,193 680,188 680,198"/>
+
+  <!-- replay loop -->
+  <path class="dash" stroke-width="1.4" stroke-dasharray="5 4" d="M 640 298 L 640 322 L 568 322 L 568 308"/>
+  <polygon class="dah" points="568,299 563,309 573,309"/>
+  <text class="extsub" x="604" y="342" text-anchor="middle">replay the first failing seed</text>
+  <text class="extsub" x="604" y="358" text-anchor="middle">and compare fingerprints</text>
+
+  <!-- dependencies -->
+  <text class="labelsub" x="44" y="414">dependencies</text>
+  <rect class="out" x="192" y="384" width="152" height="52" rx="10" stroke-width="1"/>
+  <text class="ext" x="206" y="406">Go toolchain</text>
+  <text class="extsub" x="206" y="425">go list · go test -c</text>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="5 4" d="M 240 298 L 240 376"/>
+  <polygon class="dah" points="240,384 235,374 245,374"/>
+
+  <rect class="out" x="452" y="384" width="152" height="52" rx="10" stroke-width="1"/>
+  <text class="ext" x="466" y="406">wazero</text>
+  <text class="extsub" x="466" y="425">runs the guest wasm</text>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="5 4" d="M 490 298 L 490 376"/>
+  <polygon class="dah" points="490,384 485,374 495,374"/>
+</svg>

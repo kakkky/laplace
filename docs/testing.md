@@ -15,30 +15,7 @@ laplace works in the order "read the arguments → build → run in the simulate
 
 ![Responsibilities and boundaries](images/responsibilities.svg)
 
-Within each package, there are three kinds of parts:
-
-- **Logic**: decisions and transformations whose output is determined by their input. It does not touch dependencies.
-- **Orchestrator**: makes the flow. It leaves decisions to Logic and the interaction with dependencies to Adapter, and does neither itself.
-- **Adapter**: sits at the edge, next to the dependencies, and only translates between them and the code (it calls dependencies or receives calls from them). Orchestrator uses it.
-
-A decision tangled in Orchestrator or Adapter is split out into Logic. The decision can then be covered by fast tests, and Orchestrator and Adapter need only a few tests through the real dependencies. Only decisions with many branches, hard to cover with integration tests, are split out. A thin transformation of a few lines stays where it is and is checked through the real dependencies in integration tests. This is the same idea as "Functional Core, Imperative Shell": decisions go into a core without side effects (Logic), and the flow and the interaction with dependencies into a thin shell around it (Orchestrator and Adapter).
-
-### Parts of each package
-
-Each component (a type or a file) is one of the three kinds. A component is represented by a struct with the same name as its file (for example, `gofile_change_applier.go` and `gofileChangeApplier`). The struct has a new (`newGofileChangeApplier`) and, as a rule, one entry method (`patch`) (one that holds resources also has a close, the counterpart of new). A component that would be strained by a single entry method may have several, as long as it keeps to one concern (for example, the public Orchestrator of a package, `Toolchain`, has one for each operation called from outside; `clock`, a part of the simulated world, has one for each kind of request from the guest (read, sleep and yield); and `testFuncResult` has two for the summarized result: whether it passed and its output). Each file has only one role, written on the first line of the comment at the top of the file (for example, `// Logic: applies the changes in overlay/ to the Go source in $GOROOT/src.`). There is one Orchestrator per package. It makes the components below it in `New` and makes the flow with them. The components below are unexported, and other packages use them only through the Orchestrator (for example, the supported Go versions are shown through `Toolchain.CheckGoVersion`, not `goVersionManager`). A component may leave work to another component (received in new or made in new), and its own role stays the same (for example, the Adapter `goPatcher` leaves deciding how to apply changes to the Logic `gofileChangeApplier`).
-
-- command
-  - Logic: `testArgsParser` (splits the arguments of laplace test into flags and patterns and turns them into options), `testFuncMatcher` (selects the tests that match -run from the list of tests) and `testFuncResult` (the summary of running a test function with each seed, which decides whether it passed and assembles output like go test)
-  - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator and summarizing the results
-  - Adapter: none. Each exchange with a dependency (reading environment variables, writing results) is a single line, so it stays in the Orchestrator
-- toolchain
-  - Logic: `gofileChangeApplier` (uses the .txt files in overlay as they are and applies the .diff files to the Go source), `goVersionManager` (manages the supported Go versions and decides whether the local Go is supported) and `goListParser` (reads the output of go list and narrows it down to the packages the test depends on)
-  - Orchestrator: `Toolchain` (`New` and its methods), the flow of preparing the patched Go, listing packages and building tests with the go command
-  - Adapter: `goPatcher` (prepares the patched Go in the cache, leaving deciding how to apply changes to `gofileChangeApplier`) and `goCommander` (builds and runs go commands)
-- simulator
-  - Logic: `simulatedWorld` and its parts (`sched`, `clock`, `rand`, `fingerprint`, `watchdog` (which decides whether to stop a run that exceeds the real-time limit and sums up how it went before it stopped))
-  - Orchestrator: `Simulator`, the flow of making a world, running the wasm on wazero and summarizing the result
-  - Adapter: `wasmRuntime` (compiles the test binary with wazero, runs one run connected to the simulated world and translates the exit code into a Status) and `abi` (registers the laplace ABI with wazero and translates calls from the wasm into calls to the parts of the simulated world)
+The parts of each package are of three kinds, Logic / Orchestrator / Adapter (their definitions, the shape of a component and the parts of each package are in section 4 of [architecture.md](architecture.md)). Tests follow these kinds: unit tests cover the branches of Logic, and a few integration tests through the real dependencies check Orchestrator and Adapter. Decisions are split out into Logic so that they can be tested this way.
 
 ## 3. Test levels and the pyramid
 
@@ -107,6 +84,8 @@ These rules keep tests tied to the behavior of responsibilities, not to the deta
 - Write each case of a table with one field per line, not all on one line
 - One test function per entry point. Only aspects that do not fit the table go into separate test functions suffixed with `_Aspect`
 - Name a test function `Test<Function>` for a function and `Test<Type>_<Method>` for a method (for example, `TestNewSched` and `TestSched_NextGoroutine`), followed by `_<Aspect>` for an aspect (for example, `TestSched_NextGoroutine_Seed` and `TestNewSimulatedWorld_Streams`). Do not line up `t.Run` calls directly in a test function: an aspect that does not fit the table goes into its own `_Aspect` function
+- A test with only one case is written as it is, without a table
+- A top-level helper function in a test file takes `t *testing.T` as its first parameter and calls `t.Helper()` first, even if it cannot fail. It fails with `require`, not panic
 - Test files follow the main files, ordered by the `// ---` sections of the main file
 - Do not depend on randomness or the current time in tests. A test that uses seeds fixes them or prints them on failure
 - Tests do not touch the user's environment (such as the user cache directory)

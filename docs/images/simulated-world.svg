@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 532" font-family="'Noto Sans JP', 'Hiragino Sans', -apple-system, BlinkMacSystemFont, sans-serif">
+  <style>
+    .page { fill: #ffffff; }
+    .frame { fill: #fafbfc; stroke: #e4e7ec; }
+    .title { fill: #1f2937; font-size: 15px; font-weight: 700; }
+    .label { fill: #1f2937; font-size: 13.5px; font-weight: 700; }
+    .labelsub { fill: #6b7280; font-size: 12px; }
+    .card { fill: #ffffff; stroke: #e1e5ea; }
+    .name { fill: #111827; font-size: 14px; font-weight: 700; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .ch { fill: #1f2937; font-size: 13.5px; font-weight: 700; }
+    .sub { fill: #4b5563; font-size: 12px; }
+    .bd { fill: #6b7280; font-size: 10px; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .seed { fill: #4f63d2; font-size: 10.5px; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .extsub { fill: #6b7280; font-size: 11.5px; }
+    .lap { fill: #eef1fd; stroke: #4f63d2; }
+    .out { fill: #f4f5f7; stroke: #d5d9df; }
+    .adap { fill: #ffffff; stroke: #b9c0ca; }
+    .icon { stroke: #4f63d2; fill: none; }
+    .iconout { stroke: #6b7280; fill: none; }
+    .arrow { stroke: #4f63d2; fill: none; }
+    .ah { fill: #4f63d2; }
+    .dash { stroke: #9ca3af; fill: none; }
+    .dah { fill: #9ca3af; }
+    @media (prefers-color-scheme: dark) {
+      .page { fill: #0d1117; }
+      .frame { fill: #11161d; stroke: #2a313c; }
+      .title, .label, .ch { fill: #e6edf3; }
+      .labelsub, .extsub { fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; }
+      .name { fill: #e6edf3; }
+      .sub { fill: #9aa4b2; }
+      .bd { fill: #8b949e; }
+      .seed { fill: #8b9cf4; }
+      .lap { fill: #161d38; stroke: #8b9cf4; }
+      .out { fill: #151a21; stroke: #30363d; }
+      .adap { fill: #161b22; stroke: #4b5563; }
+      .icon, .arrow { stroke: #8b9cf4; }
+      .ah { fill: #8b9cf4; }
+      .iconout { stroke: #8b949e; }
+      .dash { stroke: #6e7681; }
+      .dah { fill: #6e7681; }
+    }
+  </style>
+
+  <rect class="page" width="900" height="532"/>
+  <rect class="frame" x="16" y="16" width="868" height="500" rx="16" stroke-width="1"/>
+  <text class="title" x="44" y="54">One run — every question the guest asks is answered by a world decided by one seed</text>
+
+  <!-- guest -->
+  <rect class="out" x="34" y="96" width="200" height="380" rx="14" stroke-width="1"/>
+  <g class="iconout" stroke-width="1.5" transform="translate(50 108)">
+    <rect x="0" y="0" width="16" height="6" rx="2"/>
+    <rect x="0" y="9" width="16" height="6" rx="2"/>
+  </g>
+  <text class="label" x="74" y="121">guest<tspan class="labelsub" dx="6" font-weight="400">(wasip1)</tspan></text>
+
+  <rect class="card" x="48" y="136" width="172" height="270" rx="12" stroke-width="1"/>
+  <text class="ch" x="62" y="160">test binary</text>
+  <rect class="adap" x="62" y="174" width="144" height="48" rx="9" stroke-width="1"/>
+  <text class="sub" x="74" y="194">tests and the code</text>
+  <text class="sub" x="74" y="211">under test</text>
+  <rect class="lap" x="62" y="234" width="144" height="158" rx="9" stroke-width="1.2"/>
+  <text class="ch" x="74" y="256">patched runtime</text>
+  <text class="bd" x="74" y="274">overlay/stdpkg</text>
+  <text class="sub" x="74" y="300">asks the host for</text>
+  <text class="sub" x="74" y="317">time, randomness,</text>
+  <text class="sub" x="74" y="334">output and the next</text>
+  <text class="sub" x="74" y="351">goroutine to run</text>
+
+  <!-- wazero -->
+  <rect class="out" x="254" y="96" width="176" height="380" rx="14" stroke-width="1"/>
+  <g class="iconout" stroke-width="1.5" transform="translate(270 108)">
+    <rect x="0" y="0" width="16" height="6" rx="2"/>
+    <rect x="0" y="9" width="16" height="6" rx="2"/>
+  </g>
+  <text class="label" x="294" y="121">wazero</text>
+
+  <rect class="card" x="268" y="136" width="148" height="158" rx="12" stroke-width="1"/>
+  <text class="ch" x="282" y="160">WASI</text>
+  <text class="bd" x="282" y="178" textLength="120" lengthAdjust="spacingAndGlyphs">wasi_snapshot_preview1</text>
+
+  <rect class="card" x="268" y="304" width="148" height="102" rx="12" stroke-width="1"/>
+  <text class="ch" x="282" y="328">host module</text>
+  <text class="name" x="282" y="348">laplace</text>
+  <text class="sub" x="282" y="366">(ABI)</text>
+
+  <!-- guest → wazero -->
+  <path class="arrow" stroke-width="1.6" d="M 206 255 L 260 255"/>
+  <polygon class="ah" points="268,255 258,250 258,260"/>
+  <path class="arrow" stroke-width="1.6" d="M 206 355 L 260 355"/>
+  <polygon class="ah" points="268,355 258,350 258,360"/>
+
+  <!-- simulatedWorld -->
+  <text class="seed" x="866" y="86" text-anchor="end">seed → newRandStream(seed, stream) per use</text>
+  <rect class="lap" x="450" y="96" width="416" height="380" rx="14" stroke-width="1.5"/>
+  <g class="icon" stroke-width="1.5" transform="translate(466 108)">
+    <rect x="0" y="0" width="16" height="6" rx="2"/>
+    <rect x="0" y="9" width="16" height="6" rx="2"/>
+  </g>
+  <text class="label" x="490" y="121">simulatedWorld<tspan class="labelsub" dx="6" font-weight="400">(seed)</tspan></text>
+
+  <rect class="card" x="464" y="136" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="155">rand</text>
+  <text class="bd" x="478" y="172">← random_get</text>
+
+  <rect class="card" x="464" y="192" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="211">clock</text>
+  <text class="bd" x="478" y="228">← clock_time_get · poll_oneoff · sched_yield</text>
+
+  <rect class="card" x="464" y="248" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="267">out</text>
+  <text class="bd" x="478" y="284">← stdout / stderr</text>
+
+  <rect class="card" x="464" y="304" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="323">sched</text>
+  <text class="bd" x="478" y="340">← sched_next_goroutine · sched_next_preempt_call</text>
+
+  <rect class="card" x="464" y="360" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="379">watchdog</text>
+  <text class="bd" x="478" y="396">← watchdog_should_stop</text>
+
+  <rect class="card" x="464" y="416" width="374" height="46" rx="10" stroke-width="1"/>
+  <text class="name" x="478" y="435">fingerprint</text>
+  <text class="sub" x="478" y="452">← final states of the parts + output + status</text>
+
+  <!-- wazero → parts -->
+  <path class="arrow" stroke-width="1.6" d="M 416 159 L 456 159"/>
+  <polygon class="ah" points="464,159 454,154 454,164"/>
+  <path class="arrow" stroke-width="1.6" d="M 416 215 L 456 215"/>
+  <polygon class="ah" points="464,215 454,210 454,220"/>
+  <path class="arrow" stroke-width="1.6" d="M 416 271 L 456 271"/>
+  <polygon class="ah" points="464,271 454,266 454,276"/>
+  <path class="arrow" stroke-width="1.6" d="M 416 327 L 456 327"/>
+  <polygon class="ah" points="464,327 454,322 454,332"/>
+  <path class="arrow" stroke-width="1.6" d="M 416 383 L 456 383"/>
+  <polygon class="ah" points="464,383 454,378 454,388"/>
+
+  <!-- parts → fingerprint -->
+  <path class="dash" stroke-width="1.4" stroke-dasharray="4 3" d="M 838 159 L 852 159 L 852 439 L 848 439"/>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="4 3" d="M 838 215 L 852 215"/>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="4 3" d="M 838 271 L 852 271"/>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="4 3" d="M 838 327 L 852 327"/>
+  <path class="dash" stroke-width="1.4" stroke-dasharray="4 3" d="M 838 383 L 852 383"/>
+  <polygon class="dah" points="838,439 848,434 848,444"/>
+
+  <!-- pass-through note -->
+  <text class="extsub" x="44" y="500">host files and env vars are passed through as they are (not decided by the seed)</text>
+</svg>
