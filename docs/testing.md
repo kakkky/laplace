@@ -36,7 +36,7 @@ Each component (a type or a file) is one of the three kinds. A component is repr
   - Orchestrator: `Toolchain` (`New` and its methods), the flow of preparing the patched Go, listing packages and building tests with the go command
   - Adapter: `goPatcher` (prepares the patched Go in the cache, leaving deciding how to apply changes to `gofileChangeApplier`) and `goCommander` (builds and runs go commands)
 - simulator
-  - Logic: `simulatedWorld` and its parts (`sched`, `clock`, `rand`, `fingerprint`)
+  - Logic: `simulatedWorld` and its parts (`sched`, `clock`, `rand`, `fingerprint`, `watchdog` (which decides whether to stop a run that exceeds the real-time limit and sums up how it went before it stopped))
   - Orchestrator: `Simulator`, the flow of making a world, running the wasm on wazero and summarizing the result
   - Adapter: `wasmRuntime` (compiles the test binary with wazero, runs one run connected to the simulated world and translates the exit code into a Status) and `abi` (registers the laplace ABI with wazero and translates calls from the wasm into calls to the parts of the simulated world)
 

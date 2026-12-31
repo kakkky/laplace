@@ -378,6 +378,74 @@ func TestRunTest_CheckDeterminism(t *testing.T) {
 	}
 }
 
+// TestRunTest_RunTimeout checks that a run that exceeds the real time of LAPLACE_RUNTIMEOUT
+// fails with the stacks of all goroutines and why it was stopped, and that a value that is not a
+// positive duration is an invalid usage. It uses t.Setenv, so it does not run in parallel.
+func TestRunTest_RunTimeout(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import (`,
+			`	"sync"`,
+			`	"testing"`,
+			`	"time"`,
+			`)`,
+			`// The ticker keeps running, so the runtime does not detect the deadlock.`,
+			`func TestStuck(t *testing.T) {`,
+			`	tk := time.NewTicker(time.Second)`,
+			`	defer tk.Stop()`,
+			`	go func() {`,
+			`		for range tk.C {`,
+			`		}`,
+			`	}()`,
+			`	var mu sync.Mutex`,
+			`	mu.Lock()`,
+			`	mu.Lock()`,
+			`}`,
+		},
+	})
+
+	for _, tt := range []struct {
+		name    string
+		env     string // LAPLACE_RUNTIMEOUT
+		wantErr error
+		// wantOutput is the lines the output should contain.
+		wantOutput []string
+	}{
+		{
+			name:    "a test that does not finish in time: the goroutines and why it was stopped",
+			env:     "2s",
+			wantErr: ErrTestsFailed,
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"m.TestStuck",
+				"laplace: TestStuck did not finish within 2s of real time; idle",
+				"FAIL\tm\t",
+			},
+		},
+		{
+			name:    "not a duration: invalid usage",
+			env:     "soon",
+			wantErr: ErrInvalidUsage,
+		},
+		{
+			name:    "not positive: invalid usage",
+			env:     "0s",
+			wantErr: ErrInvalidUsage,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("LAPLACE_RUNTIMEOUT", tt.env)
+			var out bytes.Buffer
+			err := runTest(nil, workDir, testhelper.CacheDir(t), &out)
+			require.ErrorIs(t, err, tt.wantErr)
+			for _, want := range tt.wantOutput {
+				assert.Contains(t, out.String(), want)
+			}
+		})
+	}
+}
+
 // elapsedRe matches durations in the output, such as 1.234s and 0.00s.
 var elapsedRe = regexp.MustCompile(`\d+\.\d+s`)
 

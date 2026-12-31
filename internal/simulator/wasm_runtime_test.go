@@ -36,7 +36,7 @@ func TestNewWasmRuntime(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			runtime, err := newWasmRuntime(ctx, tt.wasm, "", "", newABI())
+			runtime, err := newWasmRuntime(ctx, tt.wasm, "", "", 0, newABI())
 			if tt.wantErr {
 				assert.Error(t, err)
 				assert.Nil(t, runtime)
@@ -58,7 +58,7 @@ func TestNewWasmRuntime_Cache(t *testing.T) {
 	cacheDir := t.TempDir()
 	// run makes a wasmRuntime with cacheDir, runs it once and closes it.
 	run := func() {
-		runtime, err := newWasmRuntime(ctx, wasm, cacheDir, "", newABI())
+		runtime, err := newWasmRuntime(ctx, wasm, cacheDir, "", 0, newABI())
 		require.NoError(t, err)
 		w := newSimulatedWorld(worldOptions{})
 		status, err := runtime.run(ctx, w, RunOptions{})
@@ -179,7 +179,7 @@ func TestWasmRuntime_Run(t *testing.T) {
 	}
 	ctx := context.Background()
 	wasm, workDir := buildTestWasm(t, decls, toolchain.BuildOptions{})
-	runtime := newTestWasmRuntime(t, wasm, "", workDir)
+	runtime := newTestWasmRuntime(t, wasm, "", workDir, 0)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,7 +203,7 @@ func TestWasmRuntime_Run_HostEnv(t *testing.T) {
 	t.Setenv("LAPLACE_TEST_ENV", "from host")
 	ctx := context.Background()
 	wasm, _ := buildTestWasm(t, []string{`func TestEnv(t *testing.T) { t.Log(os.Getenv("LAPLACE_TEST_ENV")) }`}, toolchain.BuildOptions{})
-	runtime := newTestWasmRuntime(t, wasm, "", "")
+	runtime := newTestWasmRuntime(t, wasm, "", "", 0)
 	w := newSimulatedWorld(worldOptions{})
 	status, err := runtime.run(ctx, w, RunOptions{Verbose: true})
 	require.NoError(t, err)
@@ -251,7 +251,7 @@ func TestWasmRuntime_Run_ABI(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			wasm, _ := buildTestWasm(t, []string{goroutinesDecl}, tt.build)
-			runtime := newTestWasmRuntime(t, wasm, "", "")
+			runtime := newTestWasmRuntime(t, wasm, "", "", 0)
 			w := newSimulatedWorld(worldOptions{seed: 7})
 			status, err := runtime.run(ctx, w, RunOptions{})
 			require.NoError(t, err)
@@ -261,12 +261,85 @@ func TestWasmRuntime_Run_ABI(t *testing.T) {
 	}
 }
 
+// TestWasmRuntime_Run_RunTimeout checks that a test binary that does not finish is stopped at
+// runTimeout with StatusStopped. The stacks of all goroutines are printed, and how the run went
+// before it stopped tells whether it was idle or busy.
+func TestWasmRuntime_Run_RunTimeout(t *testing.T) {
+	t.Parallel()
+	const runTimeout = 2 * time.Second
+	tests := []struct {
+		name     string
+		testDecl string
+		// wantOutput is the lines the output should contain.
+		wantOutput []string
+		// wantActivity is whether the run was waiting or computing before it stopped.
+		wantActivity Activity
+	}{
+		{
+			// The goroutine of the ticker keeps waking up, so the runtime does not detect the
+			// deadlock.
+			name: "a deadlock kept alive by a ticker: the goroutines, idle",
+			testDecl: `func TestStuck(t *testing.T) {
+				tk := time.NewTicker(time.Second)
+				defer tk.Stop()
+				go func() {
+					for range tk.C {
+					}
+				}()
+				var mu sync.Mutex
+				mu.Lock()
+				mu.Lock()
+			}`,
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"sync.(*Mutex).Lock",
+				"m.TestStuck",
+			},
+			wantActivity: ActivityIdle,
+		},
+		{
+			name: "spinning on Gosched: the goroutines, busy",
+			testDecl: `func TestSpin(t *testing.T) {
+				for {
+					runtime.Gosched()
+				}
+			}`,
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"m.TestSpin",
+			},
+			wantActivity: ActivityBusy,
+		},
+	}
+	var decls []string
+	for _, tt := range tests {
+		decls = append(decls, tt.testDecl)
+	}
+	ctx := context.Background()
+	wasm, _ := buildTestWasm(t, decls, toolchain.BuildOptions{})
+	runtime := newTestWasmRuntime(t, wasm, "", "", runTimeout)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSimulatedWorld(worldOptions{seed: 7})
+			status, err := runtime.run(ctx, w, RunOptions{RunPattern: runPatternOf(t, tt.testDecl)})
+			require.NoError(t, err)
+			assert.Equal(t, StatusStopped, status)
+			for _, want := range tt.wantOutput {
+				assert.Contains(t, w.out.String(), want)
+			}
+			require.NotNil(t, w.watchdog.progress())
+			assert.Equal(t, tt.wantActivity, w.watchdog.progress().Activity)
+		})
+	}
+}
+
 // newTestWasmRuntime makes a wasmRuntime from wasm and closes it at the end of the test. It may be
 // run from parallel subtests at the same time.
-func newTestWasmRuntime(t *testing.T, wasm []byte, cacheDir, workDir string) *wasmRuntime {
+func newTestWasmRuntime(t *testing.T, wasm []byte, cacheDir, workDir string, runTimeout time.Duration) *wasmRuntime {
 	t.Helper()
 	ctx := context.Background()
-	runtime, err := newWasmRuntime(ctx, wasm, cacheDir, workDir, newABI())
+	runtime, err := newWasmRuntime(ctx, wasm, cacheDir, workDir, runTimeout, newABI())
 	require.NoError(t, err)
 	t.Cleanup(func() { runtime.close(ctx) })
 	return runtime

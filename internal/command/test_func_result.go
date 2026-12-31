@@ -6,6 +6,7 @@ package command
 import (
 	"bytes"
 	"fmt"
+	"time"
 
 	"github.com/kakkky/laplace/internal/simulator"
 )
@@ -68,6 +69,9 @@ func (r *testFuncResult) format(importPath string, test testFunc, testOpts testO
 			fmt.Fprintf(&b, "laplace: %s stopped without an exit code: %v\n", test.name, r.failedErr)
 		case r.failedRes.Status == simulator.StatusFailed:
 			b.Write(bytes.TrimSuffix(r.failedRes.Output, []byte("FAIL\n")))
+		case r.failedRes.Status == simulator.StatusStopped:
+			b.Write(r.failedRes.Output)
+			b.WriteString(stoppedReason(test.name, r.failedRes.Progress, testOpts.runTimeout))
 		default:
 			// A panic ends the test binary before it prints FAIL.
 			b.Write(r.failedRes.Output)
@@ -87,5 +91,24 @@ func (r *testFuncResult) format(importPath string, test testFunc, testOpts testO
 			b.Write(bytes.TrimSuffix(r.firstOutput, []byte("PASS\n")))
 		}
 		return b.Bytes()
+	}
+}
+
+// stoppedReason returns a line on why the run of test stopped at the time limit runTimeout,
+// judging from progress, how it went before it stopped. Without progress, it does not judge.
+func stoppedReason(name string, progress *simulator.Progress, runTimeout time.Duration) string {
+	prefix := fmt.Sprintf("laplace: %s did not finish within %v of real time", name, runTimeout)
+	if progress == nil {
+		return prefix + "\n"
+	}
+	switch progress.Activity {
+	case simulator.ActivityIdle:
+		return fmt.Sprintf("%s; idle: in its last %v, %v of virtual time passed, so the goroutines were waiting and only timers kept it going (likely a deadlock)\n",
+			prefix, progress.Real.Round(time.Millisecond), progress.Virtual.Round(time.Millisecond))
+	case simulator.ActivityBusy:
+		return fmt.Sprintf("%s; busy: in its last %v, only %v of virtual time passed, so it kept computing (slow, or spinning)\n",
+			prefix, progress.Real.Round(time.Millisecond), progress.Virtual.Round(time.Millisecond))
+	default:
+		panic(fmt.Sprintf("unknown activity %d", progress.Activity))
 	}
 }

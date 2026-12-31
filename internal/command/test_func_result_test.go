@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -173,6 +174,84 @@ func TestTestFuncResult_Format(t *testing.T) {
 			wantOutput: []string{
 				"=== RUN   TestA",
 				"laplace: TestA stopped without an exit code: wasm trap",
+				"    seed: 1",
+				"    reproduce: laplace test m/a -run '^TestA$' -seed 1",
+			},
+		},
+		{
+			name: "stopped while idle: the goroutines and that it was idle",
+			result: testFuncResult{
+				failedCount: 1,
+				failedSeed:  1,
+				failedRes: simulator.Result{
+					Status: simulator.StatusStopped,
+					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n\ngoroutine 7 [sync.Mutex.Lock]:\n"),
+					Progress: &simulator.Progress{
+						Real:     time.Second,
+						Virtual:  time.Hour,
+						Activity: simulator.ActivityIdle,
+					},
+				},
+			},
+			testOpts: testOptions{
+				count:      1,
+				runTimeout: 2 * time.Second,
+				preempt:    newEnumFlag("sync", preemptOptions),
+			},
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"",
+				"goroutine 7 [sync.Mutex.Lock]:",
+				"laplace: TestA did not finish within 2s of real time; idle: in its last 1s, 1h0m0s of virtual time passed, so the goroutines were waiting and only timers kept it going (likely a deadlock)",
+				"    seed: 1",
+				"    reproduce: laplace test m/a -run '^TestA$' -seed 1",
+			},
+		},
+		{
+			name: "stopped while busy: the goroutines and that it was busy",
+			result: testFuncResult{
+				failedCount: 1,
+				failedSeed:  1,
+				failedRes: simulator.Result{
+					Status: simulator.StatusStopped,
+					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n"),
+					Progress: &simulator.Progress{
+						Real:     time.Second,
+						Virtual:  time.Millisecond,
+						Activity: simulator.ActivityBusy,
+					},
+				},
+			},
+			testOpts: testOptions{
+				count:      1,
+				runTimeout: 2 * time.Second,
+				preempt:    newEnumFlag("sync", preemptOptions),
+			},
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"laplace: TestA did not finish within 2s of real time; busy: in its last 1s, only 1ms of virtual time passed, so it kept computing (slow, or spinning)",
+				"    seed: 1",
+				"    reproduce: laplace test m/a -run '^TestA$' -seed 1",
+			},
+		},
+		{
+			name: "stopped without the progress: only that it did not finish in time",
+			result: testFuncResult{
+				failedCount: 1,
+				failedSeed:  1,
+				failedRes: simulator.Result{
+					Status: simulator.StatusStopped,
+					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n"),
+				},
+			},
+			testOpts: testOptions{
+				count:      1,
+				runTimeout: 2 * time.Second,
+				preempt:    newEnumFlag("sync", preemptOptions),
+			},
+			wantOutput: []string{
+				"fatal error: laplace: the run did not finish within the real-time limit",
+				"laplace: TestA did not finish within 2s of real time",
 				"    seed: 1",
 				"    reproduce: laplace test m/a -run '^TestA$' -seed 1",
 			},

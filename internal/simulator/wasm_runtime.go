@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -19,6 +20,9 @@ import (
 // nanoseconds as they are.
 const clockResolution = sys.ClockResolution(1)
 
+// maxPretimeoutMargin is the upper bound of pretimeoutMargin.
+const maxPretimeoutMargin = 10 * time.Second
+
 // wasmRuntime runs the compiled test binary connected to the simulated world.
 type wasmRuntime struct {
 	runtime wazero.Runtime
@@ -27,12 +31,15 @@ type wasmRuntime struct {
 	compiled wazero.CompiledModule
 	// workDir is the working directory of the test binary.
 	workDir string
+	// runTimeout is the real time one run may take. Zero means no limit.
+	runTimeout time.Duration
 }
 
 // newWasmRuntime makes a wazero runtime, registers WASI and abi with it and compiles wasm. If
-// cacheDir is not empty, it is used as the compilation cache.
-func newWasmRuntime(ctx context.Context, wasm []byte, cacheDir, workDir string, abi *abi) (*wasmRuntime, error) {
-	r := &wasmRuntime{workDir: workDir}
+// cacheDir is not empty, it is used as the compilation cache. If runTimeout is not zero, a run is
+// stopped after that much real time.
+func newWasmRuntime(ctx context.Context, wasm []byte, cacheDir, workDir string, runTimeout time.Duration, abi *abi) (*wasmRuntime, error) {
+	r := &wasmRuntime{workDir: workDir, runTimeout: runTimeout}
 	runtimeConfig := wazero.NewRuntimeConfig()
 	if cacheDir != "" {
 		cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
@@ -62,13 +69,27 @@ func newWasmRuntime(ctx context.Context, wasm []byte, cacheDir, workDir string, 
 
 // run runs the test binary once as opts says, connected to w, and returns how it ended. If it
 // stops without an exit code (it traps), run returns an error (and the Status means nothing).
+//
+// With runTimeout, it tells w.watchdog pretimeoutMargin before runTimeout and at runTimeout. After
+// runTimeout, the guest prints the stacks of all goroutines and ends, and run returns
+// StatusStopped.
 func (r *wasmRuntime) run(ctx context.Context, w *simulatedWorld, opts RunOptions) (Status, error) {
+	if r.runTimeout > 0 {
+		pretimeoutTimer := time.AfterFunc(r.runTimeout-pretimeoutMargin(r.runTimeout), func() { w.watchdog.pretimeout(time.Now()) })
+		defer pretimeoutTimer.Stop()
+		timeoutTimer := time.AfterFunc(r.runTimeout, func() { w.watchdog.timeout(time.Now()) })
+		defer timeoutTimer.Stop()
+	}
 	instance, err := r.runtime.InstantiateModule(contextWithWorld(ctx, w), r.compiled, moduleConfig(opts, r.workDir, w))
 	if instance != nil {
 		instance.Close(ctx)
 	}
 	var exitErr *sys.ExitError
 	switch {
+	case w.watchdog.stopped():
+		// A guest told to stop by watchdog ends with fatal (exit code 2, the same as a panic), so
+		// this is checked before the exit code to return StatusStopped.
+		return StatusStopped, nil
 	case err == nil:
 		return StatusPassed, nil
 	case errors.As(err, &exitErr):
@@ -135,4 +156,10 @@ func moduleConfig(opts RunOptions, workDir string, w *simulatedWorld) wazero.Mod
 		}
 	}
 	return cfg
+}
+
+// pretimeoutMargin is how long before runTimeout pretimeout comes, which is the real time over
+// which how the run went before it stopped is measured. For a short runTimeout, it is half of it.
+func pretimeoutMargin(runTimeout time.Duration) time.Duration {
+	return min(maxPretimeoutMargin, runTimeout/2)
 }

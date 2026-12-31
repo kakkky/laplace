@@ -28,6 +28,10 @@ const (
 	exitInvalidUsage = 2
 )
 
+// defaultRunTimeout is the real time one run may take without LAPLACE_RUNTIMEOUT. Each seed is a
+// run of its own, so it is shorter than the default -timeout of go test (10 minutes).
+const defaultRunTimeout = 2 * time.Minute
+
 var (
 	ErrInvalidUsage = errs.New("invalid usage")
 	// ErrTestsFailed reports that tests failed. The failures have already been
@@ -128,6 +132,14 @@ func runTest(args []string, workDir, cacheDir string, w io.Writer) error {
 		return err
 	}
 	testOpts.checkDeterminism = os.Getenv("LAPLACE_CHECK_DETERMINISM") == "1"
+	testOpts.runTimeout = defaultRunTimeout
+	if v := os.Getenv("LAPLACE_RUNTIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return ErrInvalidUsage.With(fmt.Sprintf("LAPLACE_RUNTIMEOUT=%s is not a positive duration", v))
+		}
+		testOpts.runTimeout = d
+	}
 	tc, err := toolchain.New(workDir, cacheDir)
 	if err != nil {
 		return err
@@ -183,7 +195,7 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 		fmt.Fprintf(w, "?   \t%s\t[no test files]\n", pkg.ImportPath)
 		return true
 	}
-	sim, err := simulator.New(ctx, wasm, simulator.Config{CacheDir: cacheDir, WorkDir: pkg.Dir})
+	sim, err := simulator.New(ctx, wasm, simulator.Config{CacheDir: cacheDir, WorkDir: pkg.Dir, RunTimeout: testOpts.runTimeout})
 	if err != nil {
 		fmt.Fprintln(w, err)
 		return packageTestFailed(w, pkg, time.Time{}, " [setup failed]")
@@ -300,6 +312,11 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 				result.failedSeed, result.failedRes, result.failedErr = opts.Seed, res, err
 				replay = true
 			}
+		}
+		// Where a run stopped at the time limit stops depends on real time, so running it again
+		// does not give the same run.
+		if res.Status == simulator.StatusStopped {
+			replay = false
 		}
 		// Run the seed again: a different run means that something the seed does not decide got in.
 		if replay {

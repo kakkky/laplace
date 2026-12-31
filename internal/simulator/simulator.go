@@ -4,7 +4,10 @@
 // Package simulator runs a wasip1 test binary on wazero.
 package simulator
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Simulator is a test binary ready to run: compiled once, it can be run any
 // number of times.
@@ -20,6 +23,11 @@ type Config struct {
 	// WorkDir is the working directory of the test binary: the package
 	// directory, as in go test.
 	WorkDir string
+	// RunTimeout is the real time one run may take. A run that exceeds it is stopped with the
+	// stacks of all goroutines printed by the guest, and ends with StatusStopped. Zero means no
+	// limit. The guest stops at its next scheduling decision, so code that never reaches one,
+	// such as a loop without function calls or synchronization points, does not stop.
+	RunTimeout time.Duration
 }
 
 // Result is the outcome of one run of the test binary.
@@ -32,6 +40,9 @@ type Result struct {
 	// RunOptions have the same Fingerprint; different ones mean that something
 	// the seed does not decide got into the run.
 	Fingerprint uint64
+	// Progress is how a run with StatusStopped went just before it stopped. It is nil for a
+	// run that did not stop.
+	Progress *Progress
 }
 
 // Status is how the tests run in the simulator ended.
@@ -41,11 +52,12 @@ const (
 	StatusPassed  Status = iota // exit code 0: all tests passed
 	StatusFailed                // exit code 1: a test failed
 	StatusAborted               // any other: the tests did not run to the end, as on a panic
+	StatusStopped               // stopped for exceeding Config.RunTimeout
 )
 
 // New compiles the test binary wasm as cfg says.
 func New(ctx context.Context, wasm []byte, cfg Config) (*Simulator, error) {
-	runtime, err := newWasmRuntime(ctx, wasm, cfg.CacheDir, cfg.WorkDir, newABI())
+	runtime, err := newWasmRuntime(ctx, wasm, cfg.CacheDir, cfg.WorkDir, cfg.RunTimeout, newABI())
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +85,7 @@ type RunOptions struct {
 func (s *Simulator) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	w := newSimulatedWorld(worldOptions{seed: opts.Seed, strategy: opts.Strategy})
 	status, err := s.runtime.run(ctx, w, opts)
-	res := Result{Status: status, Output: w.out.Bytes()}
+	res := Result{Status: status, Output: w.out.Bytes(), Progress: w.watchdog.progress()}
 	res.Fingerprint = w.sumFingerprint(res.Output, res.Status)
 	return res, err
 }

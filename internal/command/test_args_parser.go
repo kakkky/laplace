@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/kakkky/laplace/internal/toolchain"
 )
@@ -41,6 +42,9 @@ type testOptions struct {
 	// It is not a flag but a diagnostic setting that runTest takes from the
 	// environment variable LAPLACE_CHECK_DETERMINISM=1.
 	checkDeterminism bool
+	// runTimeout is the real time one run may take. It is not a flag: runTest takes it from the
+	// environment variable LAPLACE_RUNTIMEOUT (defaultRunTimeout without it).
+	runTimeout time.Duration
 }
 
 // enumOption is one of the names an enumFlag takes, with its value.

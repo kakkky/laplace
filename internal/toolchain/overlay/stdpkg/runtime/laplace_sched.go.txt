@@ -2,6 +2,16 @@ package runtime
 
 import "unsafe"
 
+const (
+	// laplaceStopGoid is what laplace_sched_next_goroutine returns instead of a goroutine ID to
+	// stop the run (stopGoid in internal/simulator/abi.go).
+	laplaceStopGoid = 0
+	// laplaceShouldStopInterval is every how many schedules laplace_watchdog_should_stop is asked
+	// where the host is not asked for the next goroutine. Asking every time would call the host
+	// that much more.
+	laplaceShouldStopInterval = 64
+)
+
 // laplaceRunnableGoids holds the IDs passed to laplace_sched_next_goroutine. As a local
 // variable it would escape to the heap as a pointer passed to a wasmimport and
 // allocate on every goroutine switch, so there is a single global one (there is
@@ -29,10 +39,17 @@ func laplaceDrainGlobal(pp *p) {
 }
 
 // laplaceSchedNextGoroutine lets the host choose the goroutine to run next among those from
-// h to t in the local runq, and moves it to the head of the runq.
+// h to t in the local runq, and moves it to the head of the runq. If the host answers to stop
+// instead of choosing, it stops the run.
 func laplaceSchedNextGoroutine(pp *p, h, t uint32) {
 	n := t - h
 	if n < 2 {
+		// There is nothing to choose, so the host is not asked for one, but it is asked now and
+		// then whether to stop: in a deadlock kept alive by a ticker alone, at most one
+		// goroutine is ever runnable.
+		if pp.schedtick%laplaceShouldStopInterval == 0 && laplace_watchdog_should_stop() != 0 {
+			laplaceStopRun()
+		}
 		return
 	}
 	l := uint32(len(pp.runq))
@@ -40,6 +57,9 @@ func laplaceSchedNextGoroutine(pp *p, h, t uint32) {
 		laplaceRunnableGoids[i] = pp.runq[(h+i)%l].ptr().goid
 	}
 	goid := laplace_sched_next_goroutine(unsafe.Pointer(&laplaceRunnableGoids[0]), n)
+	if goid == laplaceStopGoid {
+		laplaceStopRun()
+	}
 	for i := range n {
 		if laplaceRunnableGoids[i] != goid {
 			continue
@@ -55,4 +75,11 @@ func laplaceSchedNextGoroutine(pp *p, h, t uint32) {
 		return
 	}
 	throw("laplace: the host chose a goroutine that is not runnable")
+}
+
+// laplaceStopRun ends a run that exceeded the real-time limit with the stacks of all goroutines.
+// To show where they were, it sets the traceback level to all before fatal.
+func laplaceStopRun() {
+	setTraceback("all")
+	fatal("laplace: the run did not finish within the real-time limit")
 }

@@ -18,6 +18,8 @@ type simulatedWorld struct {
 	clock *clock
 	// sched decides the goroutine to run next and when to preempt next.
 	sched *sched
+	// watchdog decides whether to stop a run that exceeds the real-time limit.
+	watchdog *watchdog
 	// fingerprint is the fingerprint of this run.
 	fingerprint *fingerprint
 	// out is stdout and stderr interleaved in the order they were written.
@@ -42,6 +44,7 @@ func newSimulatedWorld(opts worldOptions) *simulatedWorld {
 		rand:        newRand(opts.seed, f),
 		clock:       newClock(opts.seed, f),
 		sched:       newSched(opts.seed, opts.strategy, f),
+		watchdog:    newWatchdog(),
 		fingerprint: f,
 	}
 }
@@ -54,6 +57,12 @@ func (w *simulatedWorld) sumFingerprint(output []byte, status Status) uint64 {
 	w.clock.addToFingerprint()
 	w.sched.addToFingerprint()
 	return w.fingerprint.sum(output, status)
+}
+
+// shouldStop answers the guest's question whether to stop. It passes the virtual time to
+// watchdog, which measures how the run went with it.
+func (w *simulatedWorld) shouldStop() bool {
+	return w.watchdog.shouldStop(w.clock.now)
 }
 
 // contextWithWorld returns ctx carrying w.

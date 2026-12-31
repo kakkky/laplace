@@ -23,6 +23,10 @@ const (
 // sides.
 const abiModuleName = "laplace"
 
+// stopGoid is what sched_next_goroutine returns instead of a goroutine ID to tell the guest to
+// stop. Goroutine IDs start at 1, so it is never the ID of a goroutine.
+const stopGoid = 0
+
 // abiFunc is one function of the host module "laplace" (the laplace ABI).
 type abiFunc struct {
 	name    string
@@ -56,6 +60,12 @@ var abiFuncs = []abiFunc{
 		results: []api.ValueType{i32},
 		call:    schedNextPreemptCall,
 	},
+	// watchdog_should_stop() uint32
+	{
+		name:    "watchdog_should_stop",
+		results: []api.ValueType{i32},
+		call:    watchdogShouldStop,
+	},
 }
 
 func newABI() *abi {
@@ -87,8 +97,12 @@ func (a *abi) register(ctx context.Context, r wazero.Runtime) error {
 
 // schedNextGoroutine translates sched_next_goroutine(runnableGoids *uint64, runnableLen uint32) uint64.
 // It reads the goroutine IDs from the guest's memory and lets w.sched choose the
-// next goroutine.
+// next goroutine. To stop the run, it returns stopGoid instead of choosing one.
 func schedNextGoroutine(w *simulatedWorld, m api.Module, stack []uint64) {
+	if w.shouldStop() {
+		stack[0] = stopGoid
+		return
+	}
 	runnableGoidsPtr, runnableLen := api.DecodeU32(stack[0]), api.DecodeU32(stack[1])
 	runnableGoidsBytes, ok := m.Memory().Read(runnableGoidsPtr, runnableLen*8)
 	if !ok {
@@ -106,4 +120,14 @@ func schedNextGoroutine(w *simulatedWorld, m api.Module, stack []uint64) {
 // next preemption happens.
 func schedNextPreemptCall(w *simulatedWorld, m api.Module, stack []uint64) {
 	stack[0] = api.EncodeU32(w.sched.nextPreemptCall())
+}
+
+// watchdogShouldStop translates watchdog_should_stop() uint32. It returns 1 to stop the run and 0
+// to go on. The guest asks it where it does not call sched_next_goroutine (when at most one
+// goroutine is runnable).
+func watchdogShouldStop(w *simulatedWorld, m api.Module, stack []uint64) {
+	stack[0] = 0
+	if w.shouldStop() {
+		stack[0] = 1
+	}
 }

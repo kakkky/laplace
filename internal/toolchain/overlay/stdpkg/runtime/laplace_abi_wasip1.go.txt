@@ -18,3 +18,9 @@ func laplace_sched_next_goroutine(runnableGoids unsafe.Pointer, runnableLen uint
 //
 //go:wasmimport laplace sched_next_preempt_call
 func laplace_sched_next_preempt_call() uint32
+
+// laplace_watchdog_should_stop asks the host whether to stop the run because it exceeded the
+// real-time limit. It returns nonzero to stop.
+//
+//go:wasmimport laplace watchdog_should_stop
+func laplace_watchdog_should_stop() uint32
