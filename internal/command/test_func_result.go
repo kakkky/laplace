@@ -15,13 +15,19 @@ import (
 type testFuncResult struct {
 	// firstOutput is the output of the first seed. It is written with -v when all the seeds pass.
 	firstOutput []byte
+	// runCount is the number of seeds that ran: the seeds of the corpus and the fresh seeds.
+	// corpusCount is how many of them come from the corpus, so it is part of runCount.
+	runCount    int
+	corpusCount int
 	// failedCount is the number of seeds that failed. failedSeed, failedRes and failedErr are the
 	// result of the first seed that failed, and failedErr is non-nil only when the test binary
-	// stopped without an exit code.
-	failedCount int
-	failedSeed  uint64
-	failedRes   simulator.Result
-	failedErr   error
+	// stopped without an exit code. failedCorpusPath is the corpus entry that keeps the seed, or
+	// "" if it is not kept.
+	failedCount      int
+	failedSeed       uint64
+	failedRes        simulator.Result
+	failedErr        error
+	failedCorpusPath string
 	// nondeterministicCount is the number of seeds that gave a different result when run again.
 	// nondeterministicSeed is the first of them.
 	nondeterministicCount int
@@ -38,10 +44,11 @@ func (r *testFuncResult) passed() bool {
 	return r.failedCount == 0 && r.nondeterministicCount == 0
 }
 
-// format returns the output to write to w for running the test function test with the seeds of
-// testOpts. If some seeds failed, it writes the output of the first seed that failed, the command
-// that reproduces it and the number of seeds that failed. If some seeds gave a different result
-// when run again, it writes that the result is not determined by the seed, instead of the failure.
+// format returns the output to write to w for running the test function test with testOpts. If
+// some seeds failed, it writes the output of the first seed that failed, the number of seeds that
+// failed, the command that reproduces it and the corpus entry that keeps it. If some seeds gave a
+// different result when run again, it writes that the result is not determined by the seed,
+// instead of the failure.
 func (r *testFuncResult) format(importPath string, test testFunc, testOpts testOptions) []byte {
 	var b bytes.Buffer
 	// A test binary that runs to the end prints PASS or FAIL as its last
@@ -52,8 +59,8 @@ func (r *testFuncResult) format(importPath string, test testFunc, testOpts testO
 		// Replaying a failing seed of a nondeterministic run may not fail the
 		// same way, so only the nondeterminism is reported, not the failure.
 		switch {
-		case testOpts.checkDeterminism && testOpts.count > 1:
-			fmt.Fprintf(&b, "laplace: %s is not deterministic: replaying seed %d gave a different result (%d of %d seeds)\n", test.name, r.nondeterministicSeed, r.nondeterministicCount, testOpts.count)
+		case testOpts.checkDeterminism && r.runCount > 1:
+			fmt.Fprintf(&b, "laplace: %s is not deterministic: replaying seed %d gave a different result (%d of %d seeds)\n", test.name, r.nondeterministicSeed, r.nondeterministicCount, r.runCount)
 		default:
 			fmt.Fprintf(&b, "laplace: %s is not deterministic: replaying seed %d gave a different result\n", test.name, r.nondeterministicSeed)
 		}
@@ -77,12 +84,19 @@ func (r *testFuncResult) format(importPath string, test testFunc, testOpts testO
 			b.Write(r.failedRes.Output)
 		}
 		switch {
-		case testOpts.count > 1:
-			fmt.Fprintf(&b, "    seed: %d (%d of %d seeds failed)\n", r.failedSeed, r.failedCount, testOpts.count)
+		case r.corpusCount > 0:
+			// The seeds of the corpus run besides the -count fresh seeds, so the number of seeds is
+			// more than -count says.
+			fmt.Fprintf(&b, "    seed: %d (%d of %d seeds failed, %d of the seeds from the corpus)\n", r.failedSeed, r.failedCount, r.runCount, r.corpusCount)
+		case r.runCount > 1:
+			fmt.Fprintf(&b, "    seed: %d (%d of %d seeds failed)\n", r.failedSeed, r.failedCount, r.runCount)
 		default:
 			fmt.Fprintf(&b, "    seed: %d\n", r.failedSeed)
 		}
 		fmt.Fprintf(&b, "    reproduce: laplace test %s %s\n", importPath, testOpts.reproduceFlags(test.runPattern, r.failedSeed))
+		if r.failedCorpusPath != "" {
+			fmt.Fprintf(&b, "    saved: %s\n", r.failedCorpusPath)
+		}
 		return b.Bytes()
 	default:
 		// With -v, only the output of the first seed is written, not to repeat

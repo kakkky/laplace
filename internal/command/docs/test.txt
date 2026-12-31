@@ -4,12 +4,22 @@ Test runs the tests of the packages on wazero, like go test. Each top-level
 test runs alone in its own run of the test binary, in a world decided by a
 seed: runs with the same seed behave the same.
 
+The first seed of a test that fails is kept in the corpus of the package,
+testdata/laplace/<Test>.json, with the flags it ran with (those that decide
+its result, such as -preempt). From then on, the seeds of the corpus run
+first, before those of -count, and count toward the runs and failures. A
+seed kept with other flags does not run, since the same seed is another run
+with them. Seeds stay in the corpus after they pass: commit it to keep the
+failures as regression tests. A file there that is not an array of entries
+fails the test.
+
 Flags:
 
 	-count n
-	    Run each test with n seeds, counting up from -seed or, without it,
-	    from a random seed (default 1). If some fail, print the first of
-	    them with a command that reproduces the failure, and how many failed.
+	    Run each test with n seeds, besides those of the corpus, counting
+	    up from -seed or, without it, from a random seed (default 1). If
+	    some fail, print the first of them with a command that reproduces
+	    the failure, and how many failed.
 
 	-list regexp
 	    List tests, examples, or fuzz tests matching the regular expression.
@@ -32,7 +42,8 @@ Flags:
 
 	-seed n
 	    Start the seeds from n. With the default -count 1, this runs each
-	    test with seed n only, to replay a failing seed.
+	    test with seed n only, to replay a failing seed. The corpus does
+	    not run.
 
 	-v
 	    Verbose output: log all tests as they are run. Also print all

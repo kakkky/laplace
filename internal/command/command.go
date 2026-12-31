@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,8 +127,7 @@ func runHelp(w io.Writer, args []string) error {
 // runTest runs the tests of the packages that args name, relative to workDir,
 // on the simulator.
 func runTest(args []string, workDir, cacheDir string, w io.Writer) error {
-	// A random first seed is kept short enough to type in a reproduce command.
-	testOpts, patterns, err := newTestArgsParser(rand.Uint64N(1_000_000_000)).parse(args)
+	testOpts, patterns, err := newTestArgsParser().parse(args)
 	if err != nil {
 		return err
 	}
@@ -260,9 +260,10 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 		return packageTestPassed(w, pkg, start, " [no tests to run]")
 	}
 
+	corpus := newTestFuncCorpus(pkg.Dir)
 	passed := true
 	for _, test := range tests {
-		if !runTestFunc(ctx, sim, pkg, test, testOpts, w) {
+		if !runTestFunc(ctx, sim, corpus, pkg, test, testOpts, w) {
 			passed = false
 		}
 	}
@@ -292,24 +293,35 @@ func listTestFuncs(ctx context.Context, sim *simulator.Simulator, run string) ([
 	return newTestFuncMatcher().match(run, res.Output)
 }
 
-// runTestFunc runs the test function test with each seed of testOpts in turn and writes the
-// result to w like go test. It reports whether all the seeds passed.
-func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, test testFunc, testOpts testOptions, w io.Writer) bool {
+// runTestFunc runs the test function test with the seeds of its corpus entries and then with
+// each seed of testOpts, and writes the result to w like go test. The first seed that fails is
+// kept in the corpus. It reports whether all the seeds passed.
+func runTestFunc(ctx context.Context, sim *simulator.Simulator, corpus *testFuncCorpus, pkg toolchain.Package, test testFunc, testOpts testOptions, w io.Writer) bool {
+	freshSeeds, corpusSeeds, err := seedsToRun(corpus, test, testOpts)
+	if err != nil {
+		fmt.Fprintf(w, "laplace: %s: %v\n", test.name, err)
+		return false
+	}
+	// The seeds of the corpus run first, to check the failures found before.
+	seeds := slices.Concat(corpusSeeds, freshSeeds)
+
 	opts := simulator.RunOptions{RunPattern: test.runPattern, Verbose: testOpts.verbose}
 	result := newTestFuncResult()
-	for i := range testOpts.count {
-		opts.Seed = testOpts.seed + uint64(i)
+	result.corpusCount = len(corpusSeeds)
+	for i, seed := range seeds {
+		opts.Seed = seed
 		res, err := sim.Run(ctx, opts)
 		if i == 0 {
 			result.firstOutput = res.Output
 		}
+		result.runCount++
 		// replay is whether to run this seed again. With checkDeterminism every seed is replayed,
 		// otherwise only the first seed that failed.
 		replay := testOpts.checkDeterminism
 		if err != nil || res.Status != simulator.StatusPassed {
 			result.failedCount++
 			if result.failedCount == 1 {
-				result.failedSeed, result.failedRes, result.failedErr = opts.Seed, res, err
+				result.failedSeed, result.failedRes, result.failedErr = seed, res, err
 				replay = true
 			}
 		}
@@ -324,13 +336,43 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Pa
 			if (replayErr != nil) != (err != nil) || replayRes.Status != res.Status || replayRes.Fingerprint != res.Fingerprint {
 				result.nondeterministicCount++
 				if result.nondeterministicCount == 1 {
-					result.nondeterministicSeed = opts.Seed
+					result.nondeterministicSeed = seed
 				}
 			}
 		}
 	}
+
+	// A seed that does not replay the same would not fail the same way from the corpus.
+	if result.failedCount > 0 && result.nondeterministicCount == 0 {
+		path, err := corpus.save(test.name, result.failedSeed, testOpts)
+		if err != nil {
+			fmt.Fprintf(w, "laplace: %s: saving seed %d in the corpus: %v\n", test.name, result.failedSeed, err)
+		}
+		result.failedCorpusPath = path
+	}
 	w.Write(result.format(pkg.ImportPath, test, testOpts))
 	return result.passed()
+}
+
+// seedsToRun returns the seeds to run test with: the fresh seeds, -count seeds to try this time,
+// and the seeds of the corpus, which failed before. With -seed, there are only fresh seeds
+// counting up from it, to replay it. Otherwise, the fresh seeds count up from a random one, and
+// there are the seeds of the corpus kept with the flags of testOpts.
+func seedsToRun(corpus *testFuncCorpus, test testFunc, testOpts testOptions) (freshSeeds, corpusSeeds []uint64, err error) {
+	// A random base seed is kept short enough to type in a reproduce command.
+	base := rand.Uint64N(1_000_000_000)
+	switch {
+	case testOpts.seed != nil:
+		base = *testOpts.seed
+	default:
+		if corpusSeeds, err = corpus.seeds(test.name, testOpts); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i := range testOpts.count {
+		freshSeeds = append(freshSeeds, base+uint64(i))
+	}
+	return freshSeeds, corpusSeeds, nil
 }
 
 // packageTestPassed writes the ok line of pkg and returns true. The elapsed

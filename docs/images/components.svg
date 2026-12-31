@@ -83,6 +83,8 @@
   <text class="cn pureh" x="520" y="192" text-anchor="middle">testFuncMatcher</text>
   <rect class="pure" x="430" y="212" width="180" height="32" rx="8" stroke-width="1"/>
   <text class="cn pureh" x="520" y="232" text-anchor="middle">testFuncResult</text>
+  <rect class="adap" x="630" y="192" width="150" height="32" rx="8" stroke-width="1"/>
+  <text class="cn adaph" x="705" y="212" text-anchor="middle">testFuncCorpus</text>
 
   <!-- toolchain -->
   <rect class="card" x="184" y="272" width="608" height="246" rx="14" stroke-width="1"/>
@@ -151,10 +153,15 @@
   <polygon class="ah" points="430,188 421,184 421,192"/>
   <polygon class="ah" points="430,228 421,224 421,232"/>
 
+  <!-- command: Run/runTest → testFuncCorpus → OS (files) -->
+  <path class="arrow" stroke-width="1.4" d="M 392 208 L 622 208"/>
+  <polygon class="ah" points="630,208 621,204 621,212"/>
+  <path class="dash" stroke-width="1" stroke-dasharray="2 3" d="M 780 208 L 804 208"/>
+
   <!-- command → OS (env vars) -->
   <path class="dash" stroke-width="1" stroke-dasharray="2 3" d="M 300 162 L 300 124 L 804 124 L 804 402 L 810 402"/>
   <polygon class="dah" points="816,402 808,398 808,406"/>
-  <text class="al" x="810" y="118" text-anchor="end">env vars</text>
+  <text class="al" x="810" y="118" text-anchor="end">env vars · files</text>
 
   <!-- command → toolchain / simulator -->
   <path class="arrow" stroke-width="1.6" d="M 300 206 L 300 365"/>

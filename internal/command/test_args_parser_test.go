@@ -8,7 +8,6 @@ import (
 )
 
 func TestTestArgsParser_Parse(t *testing.T) {
-	const defaultSeed = 42
 	for _, tt := range []struct {
 		name         string
 		args         []string
@@ -19,11 +18,10 @@ func TestTestArgsParser_Parse(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "no args: the defaults and the package in the working directory",
+			name: "no args: the defaults, no seed and the package in the working directory",
 			args: nil,
 			wantOpts: testOptions{
 				count:   1,
-				seed:    defaultSeed,
 				preempt: newEnumFlag("sync", preemptOptions),
 			},
 			wantPatterns: []string{"."},
@@ -35,7 +33,6 @@ func TestTestArgsParser_Parse(t *testing.T) {
 				run:     "TestA",
 				verbose: true,
 				count:   3,
-				seed:    defaultSeed,
 				preempt: newEnumFlag("sync", preemptOptions),
 			},
 			wantPatterns: []string{"./a", "./b"},
@@ -46,7 +43,7 @@ func TestTestArgsParser_Parse(t *testing.T) {
 			wantOpts: testOptions{
 				list:    "Test",
 				count:   1,
-				seed:    5,
+				seed:    new(uint64(5)),
 				preempt: newEnumFlag("call", preemptOptions),
 			},
 			wantPatterns: []string{"."},
@@ -55,6 +52,11 @@ func TestTestArgsParser_Parse(t *testing.T) {
 			name:    "-count below 1: an error",
 			args:    []string{"-count", "0"},
 			wantErr: "test: invalid -count 0 (want >= 1)",
+		},
+		{
+			name:    "-seed that is not a number: an error",
+			args:    []string{"-seed", "x"},
+			wantErr: `test: invalid value "x" for flag -seed`,
 		},
 		{
 			name:    "an unknown -preempt: an error with the names it takes",
@@ -73,7 +75,7 @@ func TestTestArgsParser_Parse(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			opts, patterns, err := newTestArgsParser(defaultSeed).parse(tt.args)
+			opts, patterns, err := newTestArgsParser().parse(tt.args)
 			if tt.wantErr != "" {
 				assert.ErrorIs(t, err, ErrInvalidUsage)
 				assert.ErrorContains(t, err, tt.wantErr)

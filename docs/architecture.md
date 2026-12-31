@@ -17,6 +17,7 @@ Each card is a component, and its color is its kind (Logic / Orchestrator / Adap
 - `cmd/laplace` → `Run` of `command`
 - `command`
   - `Run` / `runTest` → `testArgsParser`, `testFuncMatcher`, `testFuncResult`
+  - `Run` / `runTest` → `testFuncCorpus` → the OS (reads and writes the files in `testdata/laplace/` of the package)
   - `Run` / `runTest` → `toolchain.Toolchain`, `simulator.Simulator` (the only two arrows across packages)
   - `Run` / `runTest` → the OS (reads environment variables, writes results)
 - `toolchain`
@@ -36,14 +37,19 @@ Each card is a component, and its color is its kind (Logic / Orchestrator / Adap
 
 ![The flow of laplace test](images/overview.svg)
 
-1. `command` reads the arguments (`testArgsParser`). Without `-seed`, the first seed is random
+1. `command` reads the arguments (`testArgsParser`)
 2. `toolchain.New` inspects the local Go (`go env`) and prepares the patched Go in the cache (section 5). `ListPackages` lists the packages as built for wasip1
 3. For each package, `BuildPackageTest` builds the test binary (wasm). If it fails because of dependencies that do not build for wasip1 (cgo, files left out by build constraints), the package is skipped rather than failed
 4. `simulator.New` compiles the wasm with wazero (once per package)
 5. The test binary is run with `-test.list=.` to list its tests, and `testFuncMatcher` selects the top-level tests that match `-run`
-6. For each top-level test, `Simulator.Run` is called with `-count` seeds counting up from `-seed` (seed, seed+1, …). One Run runs only one test, in a new simulated world
+6. For each top-level test, `Simulator.Run` is called with `-count` seeds counting up from `-seed` (seed, seed+1, …). One Run runs only one test, in a new simulated world. Without `-seed`, the seeds count up from a random one, chosen for each test
+   - Before them, the seeds that `testFuncCorpus` kept in `testdata/laplace/<Test>.json` (the corpus) run. The file is an array of entries, and each entry has a seed and the flags it ran with (`flags`: the flags that decide the result, now `preempt`). Every flag is written, the defaults too, so a change of the defaults does not change what an entry means
+   - An entry kept with other flags does not run: with another `-preempt`, the test binary is another one, and the same seed is another run. With `-seed`, the corpus does not run
+   - An entry that passes stays, as a regression test after the bug is fixed (as in the corpus of go test -fuzz)
+   - A corpus file that is not an array of entries (with an unknown key, or a value a flag does not take) fails the test (as a malformed corpus in go test -fuzz)
 7. The first failing seed is run again to check that its Status and fingerprint (section 6) stay the same. If they change, something the seed does not decide got in, and laplace warns about it. With `LAPLACE_CHECK_DETERMINISM=1`, every seed is run again. A run stopped at the real-time limit is not run again, since where it stops depends on real time
-8. `testFuncResult` summarizes the results and prints them in the same form as go test. On a failure, it prints the first failing seed and a command that reproduces it
+8. If the first failing seed gives the same result when run again, `testFuncCorpus` keeps it in the corpus. A seed already there is not added again
+9. `testFuncResult` summarizes the results and prints them in the same form as go test. On a failure, it prints the first failing seed and a command that reproduces it. The seeds of the corpus count toward the runs and failures, and it prints how many seeds came from the corpus and the corpus file that keeps the failing seed
 
 ## 4. Packages
 
@@ -76,7 +82,7 @@ The parts of each package:
 - command
   - Logic: `testArgsParser` (splits the arguments of laplace test into flags and patterns and turns them into options), `testFuncMatcher` (selects the tests that match `-run` from the list of tests) and `testFuncResult` (the summary of running a test function with each seed, which decides whether it passed and assembles output like go test)
   - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator and summarizing the results
-  - Adapter: none. Each exchange with a dependency (reading environment variables, writing results) is a single line, so it stays in the Orchestrator
+  - Adapter: `testFuncCorpus` (for each test function, writes the failing seeds and their flags to `testdata/laplace/<Test>.json` and reads them back). The other exchanges with dependencies (reading environment variables, writing results) are a single line each, so they stay in the Orchestrator
 - toolchain
   - Logic: `gofileChangeApplier` (uses the .txt files in overlay as they are and applies the .diff files to the Go source), `goVersionManager` (holds the supported Go versions and decides whether the local Go is supported) and `goListParser` (reads the output of `go list` and narrows it down to the packages the test depends on)
   - Orchestrator: `Toolchain` (`New` and its methods), the flow of preparing the patched Go, listing packages and building tests with the go command

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,10 +22,7 @@ var preemptOptions = []enumOption[toolchain.Preempt]{
 }
 
 // testArgsParser reads the arguments of laplace test.
-type testArgsParser struct {
-	// defaultSeed is the first seed when -seed is not given.
-	defaultSeed uint64
-}
+type testArgsParser struct{}
 
 // testOptions are the options of a run of laplace test: its flags, and the
 // settings of environment variables.
@@ -34,8 +32,9 @@ type testOptions struct {
 	verbose bool
 	// count is how many seeds each test function runs with.
 	count int
-	// seed is the first seed.
-	seed uint64
+	// seed is the seed that the -count seeds count up from (-seed), or nil if it is not given.
+	// Without it, the corpus runs and the -count seeds count up from a random one.
+	seed *uint64
 	// preempt is where goroutines may be preempted (-preempt).
 	preempt *enumFlag[toolchain.Preempt]
 	// checkDeterminism runs each seed twice to check that the runs are the same.
@@ -62,9 +61,9 @@ type enumFlag[T comparable] struct {
 	value   T
 }
 
-// newTestArgsParser makes a testArgsParser that starts from defaultSeed when -seed is not given.
-func newTestArgsParser(defaultSeed uint64) *testArgsParser {
-	return &testArgsParser{defaultSeed: defaultSeed}
+// newTestArgsParser makes a testArgsParser.
+func newTestArgsParser() *testArgsParser {
+	return &testArgsParser{}
 }
 
 // parse splits args, which mix flags and package patterns as in go test, into
@@ -76,7 +75,14 @@ func (p *testArgsParser) parse(args []string) (testOpts testOptions, patterns []
 	fs.StringVar(&testOpts.list, "list", "", "")
 	fs.BoolVar(&testOpts.verbose, "v", false, "")
 	fs.IntVar(&testOpts.count, "count", 1, "")
-	fs.Uint64Var(&testOpts.seed, "seed", p.defaultSeed, "")
+	fs.Func("seed", "", func(s string) error {
+		n, err := strconv.ParseUint(s, 0, 64)
+		if err != nil {
+			return err
+		}
+		testOpts.seed = &n
+		return nil
+	})
 	testOpts.preempt = newEnumFlag("sync", preemptOptions)
 	fs.Var(testOpts.preempt, "preempt", "")
 

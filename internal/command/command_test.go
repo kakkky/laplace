@@ -2,6 +2,8 @@ package command
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -168,6 +170,7 @@ func TestRunTest(t *testing.T) {
 				"    b_test.go:4: boom",
 				"    seed: N",
 				"    reproduce: laplace test m/b -run '^TestB2$' -seed N",
+				"    saved: testdata/laplace/TestB2.json",
 				"FAIL",
 				"FAIL\tm/b\tX.XXXs",
 				"?   \tm/c\t[no test files]",
@@ -297,6 +300,56 @@ func TestRunTest_ReplayFailingSeed(t *testing.T) {
 	replayed := run("-seed", seed)
 	assert.Contains(t, replayed, "0 came first")
 	assert.Contains(t, replayed, "seed: "+seed+"\n")
+}
+
+// TestRunTest_Corpus finds a failing seed, and checks that it is kept in the corpus, that it runs
+// first from then on, and that -seed runs only that seed.
+func TestRunTest_Corpus(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import "testing"`,
+			`// TestMapOrder fails with the seeds that iterate 0 first.`,
+			`func TestMapOrder(t *testing.T) {`,
+			`	m := map[int]bool{0: true, 1: true, 2: true, 3: true}`,
+			`	for k := range m {`,
+			`		if k == 0 {`,
+			`			t.Fatal("0 came first")`,
+			`		}`,
+			`		break`,
+			`	}`,
+			`}`,
+		},
+	})
+	corpusFile := filepath.Join(workDir, "testdata", "laplace", "TestMapOrder.json")
+
+	// run runs laplace test with args, checks that the test fails, and returns the output.
+	run := func(args ...string) string {
+		var out bytes.Buffer
+		err := runTest(args, workDir, testhelper.CacheDir(t), &out)
+		require.ErrorIs(t, err, ErrTestsFailed)
+		return out.String()
+	}
+
+	// Exploring finds a failing seed and keeps it in the corpus.
+	explored := run("-count", "100")
+	m := regexp.MustCompile(`seed: (\d+)`).FindStringSubmatch(explored)
+	require.NotNil(t, m, "no failing seed in:\n%s", explored)
+	seed := m[1]
+	assert.Contains(t, explored, "    saved: testdata/laplace/TestMapOrder.json\n")
+	b, err := os.ReadFile(corpusFile)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"seed": `+seed+`, "flags": {"preempt": "sync"}}]`, string(b))
+
+	// Without -seed, the seed of the corpus runs first, then the -count seed, and both are counted.
+	next := run("-count", "1")
+	assert.Regexp(t, `    seed: `+seed+` \((1|2) of 2 seeds failed, 1 of the seeds from the corpus\)\n`, next)
+	assert.Contains(t, next, "    saved: testdata/laplace/TestMapOrder.json\n")
+
+	// -seed runs only that seed, not the corpus.
+	replayed := run("-seed", seed)
+	assert.Contains(t, replayed, "    seed: "+seed+"\n")
+	assert.NotContains(t, replayed, "from the corpus")
 }
 
 // TestRunTest_CheckDeterminism checks that, with LAPLACE_CHECK_DETERMINISM=1, a
