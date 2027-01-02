@@ -82,7 +82,7 @@
   <rect class="pure" x="430" y="172" width="180" height="32" rx="8" stroke-width="1"/>
   <text class="cn pureh" x="520" y="192" text-anchor="middle">testFuncMatcher</text>
   <rect class="pure" x="430" y="212" width="180" height="32" rx="8" stroke-width="1"/>
-  <text class="cn pureh" x="520" y="232" text-anchor="middle">testFuncResult</text>
+  <text class="cn pureh" x="520" y="232" text-anchor="middle">testFuncRecorder</text>
   <rect class="adap" x="630" y="192" width="150" height="32" rx="8" stroke-width="1"/>
   <text class="cn adaph" x="705" y="212" text-anchor="middle">testFuncCorpus</text>
 

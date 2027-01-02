@@ -14,24 +14,24 @@ import (
 func TestTestFuncResult_Passed(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		result testFuncResult
+		result testFuncRecorder
 		want   bool
 	}{
 		{
 			name:   "no seed failed: passed",
-			result: testFuncResult{},
+			result: testFuncRecorder{},
 			want:   true,
 		},
 		{
 			name: "a seed failed: not passed",
-			result: testFuncResult{
+			result: testFuncRecorder{
 				failedCount: 1,
 			},
 			want: false,
 		},
 		{
 			name: "a seed replayed differently, though it passed: not passed",
-			result: testFuncResult{
+			result: testFuncRecorder{
 				nondeterministicCount: 1,
 			},
 			want: false,
@@ -43,25 +43,128 @@ func TestTestFuncResult_Passed(t *testing.T) {
 	}
 }
 
+// TestTestFuncRecorder_Record checks that the first recorded failure becomes the representative of
+// the failures, and that the output of the first recorded seed is kept in firstPassedOutput only
+// when that seed passed. The caller decides the order, so the order of the record calls is the
+// order of the seeds.
+func TestTestFuncRecorder_Record(t *testing.T) {
+	// The outputs differ per seed, so a value overwritten by a later record is told apart.
+	fail103 := simulator.Result{Status: simulator.StatusFailed, Output: []byte("FAIL 103\n")}
+	trap101 := simulator.Result{Status: simulator.StatusPassed, Output: []byte("TRAP 101\n")}
+	pass100 := simulator.Result{Status: simulator.StatusPassed, Output: []byte("PASS 100\n")}
+	fail102 := simulator.Result{Status: simulator.StatusFailed, Output: []byte("FAIL 102\n")}
+	trapErr := errors.New("trap")
+
+	type record struct {
+		seed uint64
+		res  simulator.Result
+		err  error
+	}
+	for _, tt := range []struct {
+		name    string
+		records []record
+		want    testFuncRecorder
+	}{
+		{
+			name: "the first record failing is the representative, and later failures do not overwrite it",
+			records: []record{
+				{103, fail103, nil},
+				{100, pass100, nil},
+				{102, fail102, nil},
+			},
+			want: testFuncRecorder{
+				ranCount:        3,
+				failedCount:     2,
+				firstFailedSeed: 103,
+				firstFailedRes:  fail103,
+				firstFailedErr:  nil,
+			},
+		},
+		{
+			name: "a trap first: the error without an exit code is kept as the representative",
+			records: []record{
+				{101, trap101, trapErr},
+				{102, fail102, nil},
+			},
+			want: testFuncRecorder{
+				ranCount:        2,
+				failedCount:     2,
+				firstFailedSeed: 101,
+				firstFailedRes:  trap101,
+				firstFailedErr:  trapErr,
+			},
+		},
+		{
+			name: "the first record passing: its output is kept, a later failure is the representative",
+			records: []record{
+				{100, pass100, nil},
+				{101, pass100, nil},
+				{102, fail102, nil},
+			},
+			want: testFuncRecorder{
+				firstPassedOutput: []byte("PASS 100\n"),
+				ranCount:          3,
+				failedCount:       1,
+				firstFailedSeed:   102,
+				firstFailedRes:    fail102,
+				firstFailedErr:    nil,
+			},
+		},
+		{
+			name: "all passing: only firstPassedOutput is kept",
+			records: []record{
+				{100, pass100, nil},
+				{101, pass100, nil},
+			},
+			want: testFuncRecorder{
+				firstPassedOutput: []byte("PASS 100\n"),
+				ranCount:          2,
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestFuncRecorder()
+			for _, rec := range tt.records {
+				r.record(rec.seed, rec.res, rec.err)
+			}
+			assert.Equal(t, &tt.want, r)
+		})
+	}
+}
+
+// TestTestFuncRecorder_RecordNondeterministic checks that the first recorded seed becomes the
+// representative of the nondeterministic ones.
+func TestTestFuncRecorder_RecordNondeterministic(t *testing.T) {
+	r := newTestFuncRecorder()
+	r.recordNondeterministic(105)
+	r.recordNondeterministic(102)
+	r.recordNondeterministic(104)
+
+	assert.Equal(t, &testFuncRecorder{
+		nondeterministicCount:     3,
+		firstNondeterministicSeed: 105,
+	}, r)
+}
+
 func TestTestFuncResult_Format(t *testing.T) {
 	test := testFunc{name: "TestA", runPattern: "^TestA$"}
-	// failedRes is the result of a test that failed with t.Fatal.
-	failedRes := simulator.Result{
+	// firstFailedRes is the result of a test that failed with t.Fatal.
+	firstFailedRes := simulator.Result{
 		Status: simulator.StatusFailed,
 		Output: []byte("--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\n"),
 	}
 	for _, tt := range []struct {
 		name     string
-		result   testFuncResult
+		result   testFuncRecorder
 		testOpts testOptions
 		// wantOutput is the lines of the output.
 		wantOutput []string
 	}{
 		{
 			name: "every seed passed: nothing written",
-			result: testFuncResult{
-				runCount:    2,
-				firstOutput: []byte("=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n"),
+			result: testFuncRecorder{
+				ranCount:          2,
+				firstPassedOutput: []byte("=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n"),
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("sync", preemptOptions),
@@ -70,9 +173,9 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "every seed passed with -v: the output of the first seed without PASS",
-			result: testFuncResult{
-				runCount:    2,
-				firstOutput: []byte("=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n"),
+			result: testFuncRecorder{
+				ranCount:          2,
+				firstPassedOutput: []byte("=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n"),
 			},
 			testOpts: testOptions{
 				verbose: true,
@@ -85,11 +188,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "a seed failed: the output without FAIL, the seed and how to reproduce it",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes:   failedRes,
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes:  firstFailedRes,
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("sync", preemptOptions),
@@ -103,11 +206,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "some of several seeds failed: the first of them and how many failed",
-			result: testFuncResult{
-				runCount:    3,
-				failedCount: 2,
-				failedSeed:  2,
-				failedRes:   failedRes,
+			result: testFuncRecorder{
+				ranCount:        3,
+				failedCount:     2,
+				firstFailedSeed: 2,
+				firstFailedRes:  firstFailedRes,
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("sync", preemptOptions),
@@ -121,11 +224,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "a seed failed with -preempt call: the flag in the command to reproduce",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes:   failedRes,
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes:  firstFailedRes,
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("call", preemptOptions),
@@ -139,12 +242,12 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "seeds of the corpus ran: how many of the seeds came from it, and the corpus file",
-			result: testFuncResult{
-				runCount:         2,
+			result: testFuncRecorder{
+				ranCount:         2,
 				corpusCount:      1,
 				failedCount:      1,
-				failedSeed:       7,
-				failedRes:        failedRes,
+				firstFailedSeed:  7,
+				firstFailedRes:   firstFailedRes,
 				failedCorpusPath: "testdata/laplace/TestA.json",
 			},
 			testOpts: testOptions{
@@ -160,11 +263,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "a panic: the output as it is",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes: simulator.Result{
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes: simulator.Result{
 					Status: simulator.StatusAborted,
 					Output: []byte("panic: boom\n"),
 				},
@@ -180,14 +283,14 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "stopped without an exit code: reported as a laplace problem",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes: simulator.Result{
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes: simulator.Result{
 					Output: []byte("=== RUN   TestA\n"),
 				},
-				failedErr: errors.New("wasm trap"),
+				firstFailedErr: errors.New("wasm trap"),
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("sync", preemptOptions),
@@ -201,11 +304,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "stopped while idle: the goroutines and that it was idle",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes: simulator.Result{
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes: simulator.Result{
 					Status: simulator.StatusStopped,
 					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n\ngoroutine 7 [sync.Mutex.Lock]:\n"),
 					Progress: &simulator.Progress{
@@ -230,11 +333,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "stopped while busy: the goroutines and that it was busy",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes: simulator.Result{
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes: simulator.Result{
 					Status: simulator.StatusStopped,
 					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n"),
 					Progress: &simulator.Progress{
@@ -257,11 +360,11 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "stopped without the progress: only that it did not finish in time",
-			result: testFuncResult{
-				runCount:    1,
-				failedCount: 1,
-				failedSeed:  1,
-				failedRes: simulator.Result{
+			result: testFuncRecorder{
+				ranCount:        1,
+				failedCount:     1,
+				firstFailedSeed: 1,
+				firstFailedRes: simulator.Result{
 					Status: simulator.StatusStopped,
 					Output: []byte("fatal error: laplace: the run did not finish within the real-time limit\n"),
 				},
@@ -279,13 +382,13 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "a failing seed replayed differently: the nondeterminism, not the failure",
-			result: testFuncResult{
-				runCount:              1,
-				failedCount:           1,
-				failedSeed:            1,
-				failedRes:             failedRes,
-				nondeterministicCount: 1,
-				nondeterministicSeed:  1,
+			result: testFuncRecorder{
+				ranCount:                  1,
+				failedCount:               1,
+				firstFailedSeed:           1,
+				firstFailedRes:            firstFailedRes,
+				nondeterministicCount:     1,
+				firstNondeterministicSeed: 1,
 			},
 			testOpts: testOptions{
 				preempt: newEnumFlag("sync", preemptOptions),
@@ -297,10 +400,10 @@ func TestTestFuncResult_Format(t *testing.T) {
 		},
 		{
 			name: "seeds replayed differently while checking determinism: how many of the seeds",
-			result: testFuncResult{
-				runCount:              3,
-				nondeterministicCount: 1,
-				nondeterministicSeed:  2,
+			result: testFuncRecorder{
+				ranCount:                  3,
+				nondeterministicCount:     1,
+				firstNondeterministicSeed: 2,
 			},
 			testOpts: testOptions{
 				checkDeterminism: true,

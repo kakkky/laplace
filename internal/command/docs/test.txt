@@ -21,10 +21,21 @@ Flags:
 	    some fail, print the first of them with a command that reproduces
 	    the failure, and how many failed.
 
+	-failfast
+	    Do not start new tests or seeds of a package after one fails.
+	    The runs already started finish and are counted.
+
 	-list regexp
 	    List tests, examples, or fuzz tests matching the regular expression.
 	    No tests, examples, or fuzz tests will be run. This will only list
 	    top-level tests. No subtests will be shown.
+
+	-parallel n
+	    Run up to n tests with seeds at the same time, across packages,
+	    tests and seeds (default GOMAXPROCS). The results are the
+	    same as running them one at a time: each package and test is
+	    printed in order, and the first failing seed of a test is the
+	    first in the order of the seeds, not the first to finish.
 
 	-preempt mode
 	    Where goroutines may be switched (default sync):

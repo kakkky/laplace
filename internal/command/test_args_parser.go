@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,10 @@ type testOptions struct {
 	seed *uint64
 	// preempt is where goroutines may be preempted (-preempt).
 	preempt *enumFlag[toolchain.Preempt]
+	// parallel is the number of seed runs that may run at the same time (-parallel).
+	parallel int
+	// failfast is whether one failure starts no new seed or test of the package (-failfast).
+	failfast bool
 	// checkDeterminism runs each seed twice to check that the runs are the same.
 	// It is not a flag but a diagnostic setting that runTest takes from the
 	// environment variable LAPLACE_CHECK_DETERMINISM=1.
@@ -85,6 +90,8 @@ func (p *testArgsParser) parse(args []string) (testOpts testOptions, patterns []
 	})
 	testOpts.preempt = newEnumFlag("sync", preemptOptions)
 	fs.Var(testOpts.preempt, "preempt", "")
+	fs.IntVar(&testOpts.parallel, "parallel", runtime.GOMAXPROCS(0), "")
+	fs.BoolVar(&testOpts.failfast, "failfast", false, "")
 
 	usageError := func(err error) error {
 		if errors.Is(err, flag.ErrHelp) {
@@ -106,6 +113,9 @@ func (p *testArgsParser) parse(args []string) (testOpts testOptions, patterns []
 	}
 	if testOpts.count < 1 {
 		return testOptions{}, nil, usageError(fmt.Errorf("invalid -count %d (want >= 1)", testOpts.count))
+	}
+	if testOpts.parallel < 1 {
+		return testOptions{}, nil, usageError(fmt.Errorf("invalid -parallel %d (want >= 1)", testOpts.parallel))
 	}
 	if len(patterns) == 0 {
 		patterns = []string{"."}

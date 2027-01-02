@@ -1,6 +1,7 @@
 package command
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,8 +22,9 @@ func TestTestArgsParser_Parse(t *testing.T) {
 			name: "no args: the defaults, no seed and the package in the working directory",
 			args: nil,
 			wantOpts: testOptions{
-				count:   1,
-				preempt: newEnumFlag("sync", preemptOptions),
+				count:    1,
+				preempt:  newEnumFlag("sync", preemptOptions),
+				parallel: runtime.GOMAXPROCS(0),
 			},
 			wantPatterns: []string{"."},
 		},
@@ -30,10 +32,11 @@ func TestTestArgsParser_Parse(t *testing.T) {
 			name: "flags between patterns: both taken, as in go test",
 			args: []string{"-v", "./a", "-run", "TestA", "./b", "-count", "3"},
 			wantOpts: testOptions{
-				run:     "TestA",
-				verbose: true,
-				count:   3,
-				preempt: newEnumFlag("sync", preemptOptions),
+				run:      "TestA",
+				verbose:  true,
+				count:    3,
+				preempt:  newEnumFlag("sync", preemptOptions),
+				parallel: runtime.GOMAXPROCS(0),
 			},
 			wantPatterns: []string{"./a", "./b"},
 		},
@@ -41,12 +44,29 @@ func TestTestArgsParser_Parse(t *testing.T) {
 			name: "-seed, -list and -preempt: taken",
 			args: []string{"-seed", "5", "-list", "Test", "-preempt", "call"},
 			wantOpts: testOptions{
-				list:    "Test",
-				count:   1,
-				seed:    new(uint64(5)),
-				preempt: newEnumFlag("call", preemptOptions),
+				list:     "Test",
+				count:    1,
+				seed:     new(uint64(5)),
+				preempt:  newEnumFlag("call", preemptOptions),
+				parallel: runtime.GOMAXPROCS(0),
 			},
 			wantPatterns: []string{"."},
+		},
+		{
+			name: "-parallel and -failfast: taken",
+			args: []string{"-parallel", "3", "-failfast"},
+			wantOpts: testOptions{
+				count:    1,
+				preempt:  newEnumFlag("sync", preemptOptions),
+				parallel: 3,
+				failfast: true,
+			},
+			wantPatterns: []string{"."},
+		},
+		{
+			name:    "-parallel below 1: an error",
+			args:    []string{"-parallel", "0"},
+			wantErr: "test: invalid -parallel 0 (want >= 1)",
 		},
 		{
 			name:    "-count below 1: an error",

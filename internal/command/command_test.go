@@ -352,6 +352,82 @@ func TestRunTest_Corpus(t *testing.T) {
 	assert.NotContains(t, replayed, "from the corpus")
 }
 
+// TestRunTest_Parallel checks that running seeds and tests at the same time gives the same output
+// as running them one at a time (the tests in the order of the source, and the first seed that
+// fails the first one in the order of the seeds, not the one that finished first).
+func TestRunTest_Parallel(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import "testing"`,
+			`// TestMapOrder fails with the seeds that iterate 0 first.`,
+			`func TestMapOrder(t *testing.T) {`,
+			`	m := map[int]bool{0: true, 1: true, 2: true, 3: true}`,
+			`	for k := range m {`,
+			`		if k == 0 {`,
+			`			t.Fatal("0 came first")`,
+			`		}`,
+			`		break`,
+			`	}`,
+			`}`,
+			`func TestA(t *testing.T) { t.Log("a") }`,
+			`func TestB(t *testing.T) { t.Log("b") }`,
+		},
+	})
+
+	// runWith runs laplace test with the flags -v -seed 0 -count 40 and only -parallel as parallel.
+	// It returns the output with the elapsed time replaced by X.XXXs.
+	runWith := func(parallel string) string {
+		var out bytes.Buffer
+		err := runTest([]string{"-v", "-seed", "0", "-count", "40", "-parallel", parallel}, workDir, testhelper.CacheDir(t), &out)
+		require.ErrorIs(t, err, ErrTestsFailed)
+		return elapsedRe.ReplaceAllString(out.String(), "X.XXXs")
+	}
+	sequential := runWith("1")
+	require.Regexp(t, `    seed: \d+ \(\d+ of 40 seeds failed\)\n`, sequential)
+	// The seed decides only how the guest runs; which worker takes which seed first is decided by
+	// real time. An ordering bug shows only when the interleaving is unlucky, so -parallel 8 is
+	// tried a few times.
+	for range 3 {
+		assert.Equal(t, sequential, runWith("8"))
+	}
+}
+
+// TestRunTest_FailFast checks that with -failfast, one failure starts no new seed of that test.
+func TestRunTest_FailFast(t *testing.T) {
+	workDir := testhelper.SetupTempModule(t, "m", map[string][]string{
+		"m_test.go": {
+			`package m`,
+			`import "testing"`,
+			`func TestFail(t *testing.T) { t.Fatal("boom") }`,
+		},
+	})
+
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		wantSeed string
+	}{
+		{
+			name:     "without -failfast: all the seeds run",
+			args:     []string{"-seed", "0", "-count", "5", "-parallel", "1"},
+			wantSeed: "    seed: 0 (5 of 5 seeds failed)\n",
+		},
+		{
+			name:     "-failfast: the seeds after the failing one do not start",
+			args:     []string{"-seed", "0", "-count", "5", "-parallel", "1", "-failfast"},
+			wantSeed: "    seed: 0\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runTest(tt.args, workDir, testhelper.CacheDir(t), &out)
+			require.ErrorIs(t, err, ErrTestsFailed)
+			assert.Contains(t, out.String(), tt.wantSeed)
+		})
+	}
+}
+
 // TestRunTest_CheckDeterminism checks that, with LAPLACE_CHECK_DETERMINISM=1, a
 // test that the seed does not decide is reported as failing even if it passes.
 // It uses t.Setenv, so it does not run in parallel.

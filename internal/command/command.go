@@ -5,6 +5,7 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -13,10 +14,15 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/kakkky/scope"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/kakkky/laplace/internal/pkg/errs"
 	"github.com/kakkky/laplace/internal/simulator"
@@ -124,6 +130,23 @@ func runHelp(w io.Writer, args []string) error {
 
 // --- laplace test ---
 
+// errFailFast cancels, with -failfast, the other test functions and the seeds of the package.
+var errFailFast = errors.New("failfast")
+
+// packageTestResult is the output that concurrently running packages wrote, and whether they all
+// passed. The receiver writes it out in order.
+type packageTestResult struct {
+	output []byte
+	passed bool
+}
+
+// testFuncResult is the output that concurrently running test functions wrote, and whether each
+// passed. The receiver writes it out in order.
+type testFuncResult struct {
+	output []byte
+	passed bool
+}
+
 // runTest runs the tests of the packages that args name, relative to workDir,
 // on the simulator.
 func runTest(args []string, workDir, cacheDir string, w io.Writer) error {
@@ -151,12 +174,33 @@ func runTest(args []string, workDir, cacheDir string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	// The seed runs running at the same time, across packages and test functions, are capped at
+	// -parallel. The runs that only list the tests do not count: each runs once per package and
+	// finishes quickly.
+	sem := semaphore.NewWeighted(int64(testOpts.parallel))
 	var failed bool
-	for _, pkg := range pkgs {
-		if !handleTestPackage(ctx, tc, pkg, testOpts, cacheDir, w) {
-			failed = true
+	// Building a package is CPU bound, so packages build and run up to as many at a time as go
+	// test builds (GOMAXPROCS).
+	err = scope.Run(context.Background(), func(s *scope.Scope) error {
+		results := make([]scope.Future[packageTestResult], len(pkgs))
+		for i, pkg := range pkgs {
+			results[i] = s.GoFuture(func(ctx context.Context) (packageTestResult, error) {
+				var b bytes.Buffer
+				passed := handleTestPackage(ctx, tc, sem, pkg, testOpts, cacheDir, &b)
+				return packageTestResult{output: b.Bytes(), passed: passed}, nil
+			})
 		}
+		// As go test, the packages are written in their order, each as soon as it and the ones
+		// before it are done.
+		for _, f := range results {
+			res, _ := f.Wait()
+			w.Write(res.output)
+			failed = failed || !res.passed
+		}
+		return nil
+	}, scope.WithMaxConcurrency(runtime.GOMAXPROCS(0)))
+	if err != nil {
+		return err
 	}
 	// Like go test, a final FAIL line reports that some package failed.
 	if failed {
@@ -169,7 +213,7 @@ func runTest(args []string, workDir, cacheDir string, w io.Writer) error {
 // handleTestPackage builds the tests of pkg and loads them into a simulator,
 // then writes to w, as go test does, the list of the tests with -list or the
 // results of running them otherwise. It reports whether everything passed.
-func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolchain.Package, testOpts testOptions, cacheDir string, w io.Writer) bool {
+func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, sem *semaphore.Weighted, pkg toolchain.Package, testOpts testOptions, cacheDir string, w io.Writer) bool {
 	start := time.Now()
 	wasm, err := tc.BuildPackageTest(pkg.ImportPath, toolchain.BuildOptions{Preempt: testOpts.preempt.value})
 	if err != nil {
@@ -206,7 +250,7 @@ func handleTestPackage(ctx context.Context, tc *toolchain.Toolchain, pkg toolcha
 	case testOpts.list != "":
 		return listPackageTest(ctx, sim, pkg, testOpts, start, w)
 	default:
-		return runPackageTest(ctx, sim, pkg, testOpts, start, w)
+		return runPackageTest(ctx, sim, sem, pkg, testOpts, start, w)
 	}
 }
 
@@ -244,9 +288,10 @@ func listPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchai
 	}
 }
 
-// runPackageTest runs the tests that match -run one at a time and writes the
-// results to w as go test does. It reports whether they all passed.
-func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain.Package, testOpts testOptions, start time.Time, w io.Writer) bool {
+// runPackageTest runs all the tests that match -run concurrently and writes the results to w in
+// the order of the source, as go test. With -failfast, one failure starts no new test. It reports
+// whether they all passed.
+func runPackageTest(ctx context.Context, sim *simulator.Simulator, sem *semaphore.Weighted, pkg toolchain.Package, testOpts testOptions, start time.Time, w io.Writer) bool {
 	tests, err := listTestFuncs(ctx, sim, testOpts.run)
 	switch {
 	case err != nil:
@@ -262,11 +307,28 @@ func runPackageTest(ctx context.Context, sim *simulator.Simulator, pkg toolchain
 
 	corpus := newTestFuncCorpus(pkg.Dir)
 	passed := true
-	for _, test := range tests {
-		if !runTestFunc(ctx, sim, corpus, pkg, test, testOpts, w) {
-			passed = false
+	scope.Run(ctx, func(s *scope.Scope) error {
+		results := make([]scope.Future[testFuncResult], len(tests))
+		for i, test := range tests {
+			results[i] = s.GoFuture(func(ctx context.Context) (testFuncResult, error) {
+				var b bytes.Buffer
+				res := testFuncResult{passed: runTestFunc(ctx, sim, sem, corpus, pkg, test, testOpts, &b)}
+				res.output = b.Bytes()
+				if !res.passed && testOpts.failfast {
+					return res, errFailFast
+				}
+				return res, nil
+			})
 		}
-	}
+		// A test cancelled by -failfast runs no seed and ends up as passed with empty output.
+		// Some other test has failed then, so the package as a whole stays failed.
+		for _, f := range results {
+			res, _ := f.Wait()
+			w.Write(res.output)
+			passed = passed && res.passed
+		}
+		return nil
+	})
 
 	switch {
 	case !passed:
@@ -293,10 +355,11 @@ func listTestFuncs(ctx context.Context, sim *simulator.Simulator, run string) ([
 	return newTestFuncMatcher().match(run, res.Output)
 }
 
-// runTestFunc runs the test function test with the seeds of its corpus entries and then with
-// each seed of testOpts, and writes the result to w like go test. The first seed that fails is
-// kept in the corpus. It reports whether all the seeds passed.
-func runTestFunc(ctx context.Context, sim *simulator.Simulator, corpus *testFuncCorpus, pkg toolchain.Package, test testFunc, testOpts testOptions, w io.Writer) bool {
+// runTestFunc runs the test function test with the seeds of the corpus and then with each seed of
+// testOpts, -parallel at a time, and writes the result to w like go test. With -failfast, one
+// failure starts no new seed. The first seed that fails is kept in the corpus. It reports whether
+// all the seeds passed.
+func runTestFunc(ctx context.Context, sim *simulator.Simulator, sem *semaphore.Weighted, corpus *testFuncCorpus, pkg toolchain.Package, test testFunc, testOpts testOptions, w io.Writer) bool {
 	freshSeeds, corpusSeeds, err := seedsToRun(corpus, test, testOpts)
 	if err != nil {
 		fmt.Fprintf(w, "laplace: %s: %v\n", test.name, err)
@@ -305,53 +368,118 @@ func runTestFunc(ctx context.Context, sim *simulator.Simulator, corpus *testFunc
 	// The seeds of the corpus run first, to check the failures found before.
 	seeds := slices.Concat(corpusSeeds, freshSeeds)
 
-	opts := simulator.RunOptions{RunPattern: test.runPattern, Verbose: testOpts.verbose}
-	result := newTestFuncResult()
-	result.corpusCount = len(corpusSeeds)
-	for i, seed := range seeds {
-		opts.Seed = seed
-		res, err := sim.Run(ctx, opts)
-		if i == 0 {
-			result.firstOutput = res.Output
+	runSeed := func(ctx context.Context, seed uint64) (simulator.Result, error) {
+		return sim.Run(ctx, simulator.RunOptions{Seed: seed, RunPattern: test.runPattern, Verbose: testOpts.verbose})
+	}
+	recorder := runSeeds(ctx, sem, seeds, len(corpusSeeds), runSeed, testOpts)
+
+	// A seed that does not replay the same would not fail the same way from the corpus.
+	if recorder.failedCount > 0 && recorder.nondeterministicCount == 0 {
+		path, err := corpus.save(test.name, recorder.firstFailedSeed, testOpts)
+		if err != nil {
+			fmt.Fprintf(w, "laplace: %s: saving seed %d in the corpus: %v\n", test.name, recorder.firstFailedSeed, err)
 		}
-		result.runCount++
-		// replay is whether to run this seed again. With checkDeterminism every seed is replayed,
-		// otherwise only the first seed that failed.
-		replay := testOpts.checkDeterminism
-		if err != nil || res.Status != simulator.StatusPassed {
-			result.failedCount++
-			if result.failedCount == 1 {
-				result.failedSeed, result.failedRes, result.failedErr = seed, res, err
-				replay = true
-			}
-		}
+		recorder.failedCorpusPath = path
+	}
+	w.Write(recorder.format(pkg.ImportPath, test, testOpts))
+	return recorder.passed()
+}
+
+// runSeeds runs the seeds in the order of seeds and records their outcome in a testFuncRecorder,
+// which it returns. At most -parallel of them run at the same time (sem). The seeds start in their
+// order, so with -failfast the first seed that fails is the first one in the order. With
+// checkDeterminism, every seed is run again to check that the seed decides the run.
+func runSeeds(ctx context.Context, sem *semaphore.Weighted, seeds []uint64, corpusCount int, runSeed func(context.Context, uint64) (simulator.Result, error), testOpts testOptions) *testFuncRecorder {
+	// isDeterministic runs the seed again and reports whether the run gives the same res and err.
+	// If not, something the seed does not decide got in.
+	isDeterministic := func(ctx context.Context, seed uint64, res simulator.Result, err error) bool {
 		// Where a run stopped at the time limit stops depends on real time, so running it again
 		// does not give the same run.
 		if res.Status == simulator.StatusStopped {
-			replay = false
+			return true
 		}
-		// Run the seed again: a different run means that something the seed does not decide got in.
-		if replay {
-			replayRes, replayErr := sim.Run(ctx, opts)
-			if (replayErr != nil) != (err != nil) || replayRes.Status != res.Status || replayRes.Fingerprint != res.Fingerprint {
-				result.nondeterministicCount++
-				if result.nondeterministicCount == 1 {
-					result.nondeterministicSeed = seed
+		replayRes, replayErr := runSeed(ctx, seed)
+		return (replayErr != nil) == (err != nil) && replayRes.Status == res.Status && replayRes.Fingerprint == res.Fingerprint
+	}
+
+	// runOutcome is how the run of one seed went. The seed and its outcome are in one value.
+	// Each worker writes only the slot of its own seed, so recording needs no lock. A seed
+	// cancelled by -failfast leaves its slot with ran unset.
+	type runOutcome struct {
+		ran           bool
+		seed          uint64
+		res           simulator.Result
+		err           error
+		deterministic bool
+	}
+	outcomes := make([]runOutcome, len(seeds))
+	var (
+		mu          sync.Mutex
+		nextSeedIdx int
+	)
+	// -parallel workers keep taking the next seed until all of them have run. The seeds start in
+	// their order, so with -failfast the first seed that fails is the first one in the order. The
+	// goroutines also stay at this number, however large -count is.
+	scope.Run(ctx, func(s *scope.Scope) error {
+		for range min(testOpts.parallel, len(seeds)) {
+			s.Go(func(ctx context.Context) error {
+				for {
+					mu.Lock()
+					seedIdx := nextSeedIdx
+					nextSeedIdx++
+					mu.Unlock()
+					if seedIdx >= len(seeds) {
+						// Every seed has been taken by another worker, so this worker has no work left.
+						return nil
+					}
+					if err := sem.Acquire(ctx, 1); err != nil {
+						return nil // cancelled by -failfast
+					}
+					res, err := runSeed(ctx, seeds[seedIdx])
+					// With checkDeterminism, every seed is run again to check that the seed decides
+					// the run.
+					deterministic := true
+					if testOpts.checkDeterminism {
+						deterministic = isDeterministic(ctx, seeds[seedIdx], res, err)
+					}
+					sem.Release(1)
+					outcomes[seedIdx] = runOutcome{ran: true, seed: seeds[seedIdx], res: res, err: err, deterministic: deterministic}
+					if (err != nil || res.Status != simulator.StatusPassed) && testOpts.failfast {
+						return errFailFast
+					}
 				}
-			}
+			})
+		}
+		return nil
+	})
+
+	// The slots are in the order of the seeds, so recording them from the head records them in
+	// order. That is where the first seed that fails becomes known.
+	recorder := newTestFuncRecorder()
+	recorder.corpusCount = corpusCount
+	for _, o := range outcomes {
+		if !o.ran {
+			continue
+		}
+		recorder.record(o.seed, o.res, o.err)
+		if !o.deterministic {
+			recorder.recordNondeterministic(o.seed)
 		}
 	}
 
-	// A seed that does not replay the same would not fail the same way from the corpus.
-	if result.failedCount > 0 && result.nondeterministicCount == 0 {
-		path, err := corpus.save(test.name, result.failedSeed, testOpts)
-		if err != nil {
-			fmt.Fprintf(w, "laplace: %s: saving seed %d in the corpus: %v\n", test.name, result.failedSeed, err)
+	// The first seed that failed is run again, and a failure that does not reproduce is reported
+	// as such. It runs even when -failfast has cancelled ctx, with a ctx that is not cancelled.
+	if recorder.failedCount > 0 && !testOpts.checkDeterminism {
+		ctx := context.WithoutCancel(ctx)
+		// Running the seed again is a seed run too, so it waits for a slot of sem. The ctx is not
+		// cancelled, so this always succeeds.
+		_ = sem.Acquire(ctx, 1)
+		if !isDeterministic(ctx, recorder.firstFailedSeed, recorder.firstFailedRes, recorder.firstFailedErr) {
+			recorder.recordNondeterministic(recorder.firstFailedSeed)
 		}
-		result.failedCorpusPath = path
+		sem.Release(1)
 	}
-	w.Write(result.format(pkg.ImportPath, test, testOpts))
-	return result.passed()
+	return recorder
 }
 
 // seedsToRun returns the seeds to run test with: the fresh seeds, -count seeds to try this time,

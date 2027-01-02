@@ -16,7 +16,7 @@ Each card is a component, and its color is its kind (Logic / Orchestrator / Adap
 
 - `cmd/laplace` → `Run` of `command`
 - `command`
-  - `Run` / `runTest` → `testArgsParser`, `testFuncMatcher`, `testFuncResult`
+  - `Run` / `runTest` → `testArgsParser`, `testFuncMatcher`, `testFuncRecorder`
   - `Run` / `runTest` → `testFuncCorpus` → the OS (reads and writes the files in `testdata/laplace/` of the package)
   - `Run` / `runTest` → `toolchain.Toolchain`, `simulator.Simulator` (the only two arrows across packages)
   - `Run` / `runTest` → the OS (reads environment variables, writes results)
@@ -43,13 +43,15 @@ Each card is a component, and its color is its kind (Logic / Orchestrator / Adap
 4. `simulator.New` compiles the wasm with wazero (once per package)
 5. The test binary is run with `-test.list=.` to list its tests, and `testFuncMatcher` selects the top-level tests that match `-run`
 6. For each top-level test, `Simulator.Run` is called with `-count` seeds counting up from `-seed` (seed, seed+1, …). One Run runs only one test, in a new simulated world. Without `-seed`, the seeds count up from a random one, chosen for each test
+   - The packages, the tests and the seeds run at the same time with `kakkky/scope`. The packages build and run up to GOMAXPROCS at a time, the same number go test builds at once, and the seed Runs of all of them together are capped at `-parallel` at a time, with a semaphore of `golang.org/x/sync` (the Runs that only list the tests do not count). The tests and the seeds of a package share one Simulator. Each Run has a simulated world of its own, so Runs share no state
+   - The output does not depend on which run finishes first. The packages and the tests are written in their order, and the first seed that fails in a test is the first one in the order of the seeds, not the one that finished first. With `-failfast`, one failure starts no new test or seed of that package
    - Before them, the seeds that `testFuncCorpus` kept in `testdata/laplace/<Test>.json` (the corpus) run. The file is an array of entries, and each entry has a seed and the flags it ran with (`flags`: the flags that decide the result, now `preempt`). Every flag is written, the defaults too, so a change of the defaults does not change what an entry means
    - An entry kept with other flags does not run: with another `-preempt`, the test binary is another one, and the same seed is another run. With `-seed`, the corpus does not run
    - An entry that passes stays, as a regression test after the bug is fixed (as in the corpus of go test -fuzz)
    - A corpus file that is not an array of entries (with an unknown key, or a value a flag does not take) fails the test (as a malformed corpus in go test -fuzz)
-7. The first failing seed is run again to check that its Status and fingerprint (section 6) stay the same. If they change, something the seed does not decide got in, and laplace warns about it. With `LAPLACE_CHECK_DETERMINISM=1`, every seed is run again. A run stopped at the real-time limit is not run again, since where it stops depends on real time
+7. After all the seeds of a test have run, the first failing seed is run again to check that its Status and fingerprint (section 6) stay the same. If they change, something the seed does not decide got in, and laplace warns about it. With `LAPLACE_CHECK_DETERMINISM=1`, every seed is run again. A run stopped at the real-time limit is not run again, since where it stops depends on real time
 8. If the first failing seed gives the same result when run again, `testFuncCorpus` keeps it in the corpus. A seed already there is not added again
-9. `testFuncResult` summarizes the results and prints them in the same form as go test. On a failure, it prints the first failing seed and a command that reproduces it. The seeds of the corpus count toward the runs and failures, and it prints how many seeds came from the corpus and the corpus file that keeps the failing seed
+9. `testFuncRecorder` summarizes the results and prints them in the same form as go test. On a failure, it prints the first failing seed and a command that reproduces it. The seeds of the corpus count toward the runs and failures, and it prints how many seeds came from the corpus and the corpus file that keeps the failing seed
 
 ## 4. Packages
 
@@ -73,15 +75,15 @@ A decision tangled in Orchestrator or Adapter is split out into Logic. Only deci
 The shape of a component:
 
 - A component is represented by a struct with the same name as its file (`gofile_change_applier.go` and `gofileChangeApplier`). The struct has a new (`newGofileChangeApplier`) and, as a rule, one entry method (`patch`). One that holds resources also has a close, the counterpart of new
-- A component may have several entries as long as it keeps to one concern. For example, the public Orchestrator of a package, `Toolchain`, has one for each operation called from outside; `clock`, a part of the simulated world, has one for each kind of request from the guest (read, sleep and yield); and `testFuncResult` has two for the summarized result (whether it passed, and its output)
+- A component may have several entries as long as it keeps to one concern. For example, the public Orchestrator of a package, `Toolchain`, has one for each operation called from outside; `clock`, a part of the simulated world, has one for each kind of request from the guest (read, sleep and yield); and `testFuncRecorder` has two for the outcome (whether it passed, and its output)
 - There is one Orchestrator per package. It makes the components below it in `New` and makes the flow with them. The components below are unexported, and other packages use them only through the Orchestrator (the supported Go versions are shown through `Toolchain.CheckGoVersion`, not `goVersionManager`)
 - A component may leave work to another component (received in new or made in new), and its own role stays the same (the Adapter `goPatcher` leaves deciding how to apply changes to the Logic `gofileChangeApplier`)
 
 The parts of each package:
 
 - command
-  - Logic: `testArgsParser` (splits the arguments of laplace test into flags and patterns and turns them into options), `testFuncMatcher` (selects the tests that match `-run` from the list of tests) and `testFuncResult` (the summary of running a test function with each seed, which decides whether it passed and assembles output like go test)
-  - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator and summarizing the results
+  - Logic: `testArgsParser` (splits the arguments of laplace test into flags and patterns and turns them into options), `testFuncMatcher` (selects the tests that match `-run` from the list of tests) and `testFuncRecorder` (the outcome of running a test function with each seed, which decides whether it passed and assembles output like go test)
+  - Orchestrator: `Run` and `runTest`, the flow of building with toolchain, running in simulator (the packages, the tests and the seeds at the same time, the number of runs kept down with a semaphore of `golang.org/x/sync`) and summarizing the results
   - Adapter: `testFuncCorpus` (for each test function, writes the failing seeds and their flags to `testdata/laplace/<Test>.json` and reads them back). The other exchanges with dependencies (reading environment variables, writing results) are a single line each, so they stay in the Orchestrator
 - toolchain
   - Logic: `gofileChangeApplier` (uses the .txt files in overlay as they are and applies the .diff files to the Go source), `goVersionManager` (holds the supported Go versions and decides whether the local Go is supported) and `goListParser` (reads the output of `go list` and narrows it down to the packages the test depends on)
